@@ -3,6 +3,8 @@ import { styles } from '../../../theme/styles';
 import type { UserRecord } from '../../../types/records.types';
 import { useReportFlow } from "../../../hooks/useReportFlow";
 import { isRegistroUsuarios } from '../../../utils/activity';
+import { supabase } from '../../../services/supabaseClient';
+import JSZip from 'jszip';
 
 interface Props {
     records: UserRecord[];
@@ -79,6 +81,8 @@ export const UserGalleryScreen = ({
   const { gallery } = flow;
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(20);
+  const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
+  const [isDownloadingFolder, setIsDownloadingFolder] = useState(false);
 
   const filteredRecords = useMemo(() => {
     if (!records) return [];
@@ -404,21 +408,145 @@ export const UserGalleryScreen = ({
     );
   };
 
+  const getFolderLevel = () => {
+    if (!gallery.selectedProjectId) return { level: 'Proyecto', items: projectOptions, onSelect: (val: string) => gallery.setSelectedProjectId(Number(val)) };
+    if (!gallery.selectedItem) return { level: 'Sección', items: itemOptions, onSelect: (val: string) => gallery.setSelectedItem(val) };
+    if (!gallery.selectedStructure) return { level: 'Especialidad', items: structureOptions, onSelect: (val: string) => gallery.setSelectedStructure(val) };
+    if (!gallery.selectedGroup) return { level: 'Grupo', items: groupOptions, onSelect: (val: string) => gallery.setSelectedGroup(val) };
+    if (!gallery.selectedActivityId) return { level: 'Actividad', items: activityOptions, onSelect: (val: string) => gallery.setSelectedActivityId(Number(val)) };
+    return null;
+  };
+
+  const currentFolderLevel = getFolderLevel();
+
+  const sanitizeName = (name: string) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, "_").replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
+
+  const getCurrentFolderPath = () => {
+    const parts = [];
+    if (gallery.selectedProjectId) parts.push(sanitizeName(gallery.selectedProjectName || "General"));
+    if (gallery.selectedItem) parts.push(sanitizeName(gallery.selectedItem));
+    if (gallery.selectedStructure) parts.push(sanitizeName(gallery.selectedStructure));
+    if (gallery.selectedGroup) parts.push(sanitizeName(gallery.selectedGroup));
+    if (gallery.selectedActivityId) parts.push(sanitizeName(gallery.selectedActivityName || "Sin_Actividad"));
+    return parts.join("/");
+  };
+
+  const handleDownloadFolder = async () => {
+    const folderPath = getCurrentFolderPath();
+    if (!folderPath) {
+      alert("Seleccione una carpeta para descargar.");
+      return;
+    }
+
+    setIsDownloadingFolder(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('download-folder-zip', {
+        body: { bucket: 'user-assets', folderPath }
+      });
+
+      if (error) throw error;
+
+      const blob = data instanceof Blob ? data : new Blob([data], { type: 'application/zip' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${folderPath.split('/').pop() || 'carpeta'}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err) {
+      console.error("Error al descargar la carpeta:", err);
+      alert("Error al descargar la carpeta. Puede que esté vacía o haya ocurrido un problema.");
+    } finally {
+      setIsDownloadingFolder(false);
+    }
+  };
+
+  const handleDownloadRecord = async (record: UserRecord) => {
+    try {
+      const { data, error } = await supabase
+        .from('Registro_Imagenes')
+        .select('Nombre_Archivo, URL_Archivo')
+        .eq('ID_Registro', record.id_registro);
+
+      if (error) throw error;
+
+      if (!data || data.length === 0) {
+        alert('Este registro no tiene archivos adjuntos.');
+        return;
+      }
+
+      const zip = new JSZip();
+      let hasFiles = false;
+
+      for (const img of data) {
+        if (!img.URL_Archivo) continue;
+        
+        try {
+          const response = await fetch(img.URL_Archivo);
+          const blob = await response.blob();
+          
+          zip.file(img.Nombre_Archivo || `archivo_${Date.now()}.jpg`, blob);
+          hasFiles = true;
+        } catch (fetchErr) {
+          console.error("Error fetching file:", fetchErr);
+        }
+      }
+
+      if (hasFiles) {
+        const content = await zip.generateAsync({ type: 'blob' });
+        const blobUrl = window.URL.createObjectURL(content);
+        
+        const a = document.createElement('a');
+        a.style.display = 'none';
+        a.href = blobUrl;
+        a.download = `registro_${record.id_registro}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        
+        setTimeout(() => {
+          window.URL.revokeObjectURL(blobUrl);
+          document.body.removeChild(a);
+        }, 1000);
+      } else {
+        alert("No se pudieron descargar los archivos.");
+      }
+    } catch (err) {
+      console.error("Error al descargar los archivos:", err);
+      alert("Ocurrió un error al intentar descargar los archivos del registro.");
+    }
+  };
+
+  const breadcrumbParts = [];
+  if (gallery.selectedProjectId) breadcrumbParts.push({ name: gallery.selectedProjectName || 'Proyecto', onClick: () => {
+    gallery.setSelectedItem(null);
+    gallery.setSelectedStructure(null);
+    gallery.setSelectedGroup(null);
+    gallery.setSelectedActivityId(null);
+  }});
+  if (gallery.selectedItem) breadcrumbParts.push({ name: gallery.selectedItem, onClick: () => {
+    gallery.setSelectedStructure(null);
+    gallery.setSelectedGroup(null);
+    gallery.setSelectedActivityId(null);
+  }});
+  if (gallery.selectedStructure) breadcrumbParts.push({ name: gallery.selectedStructure, onClick: () => {
+    gallery.setSelectedGroup(null);
+    gallery.setSelectedActivityId(null);
+  }});
+  if (gallery.selectedGroup) breadcrumbParts.push({ name: gallery.selectedGroup, onClick: () => {
+    gallery.setSelectedActivityId(null);
+  }});
+  if (gallery.selectedActivityId) breadcrumbParts.push({ name: gallery.selectedActivityName || 'Actividad', onClick: undefined });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: '24px' }}>
-        
-        <div style={{ 
-            ...styles.card, 
-            maxHeight: 'none', 
-            minHeight: 'min-content', 
-            overflow: 'visible' 
-        }}>
-            <div style={{ ...styles.flexBetween, marginBottom: '16px' }}>
-                <h2 style={styles.heading}>Mis Registros</h2>
-                <span style={{fontSize:'12px', color:'#64748B', fontWeight:'600'}}>
-                    {filteredRecords?.length || 0} ITEMS 
-                </span>
+        <div style={{ ...styles.card, maxHeight: 'none', minHeight: 'min-content', overflow: 'visible', padding: '16px' }}>
+            
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
+                <h2 style={styles.heading}>Explorador de Registros</h2>
+                <span style={{ fontSize: '14px', color: '#64748B', fontWeight: '500' }}>Registros descargados: {records?.length || 0}</span>
             </div>
 
             <div style={{
@@ -431,219 +559,158 @@ export const UserGalleryScreen = ({
                 borderRadius: "12px",
                 border: "1px solid #E2E8F0"
             }}>
-                <FilterSelect
-                    label="Proyecto"
-                    value={gallery.selectedProjectId ? String(gallery.selectedProjectId) : ""}
-                    options={projectOptions}
-                    onChange={(value) => gallery.setSelectedProjectId(value ? Number(value) : null)}
-                    placeholder="Todos los proyectos"
-                />
-                <FilterSelect
-                    label="Sección"
-                    value={gallery.selectedItem || ""}
-                    options={itemOptions}
-                    onChange={(value) => gallery.setSelectedItem(value || null)}
-                    placeholder="Todas las secciones"
-                />
-                <FilterSelect
-                    label="Especialidad"
-                    value={gallery.selectedStructure || ""}
-                    options={structureOptions}
-                    onChange={(value) => gallery.setSelectedStructure(value || null)}
-                    placeholder="Todas las especialidades"
-                />
-
-                <FilterSelect
-                    label="Frente"
-                    value={gallery.selectedFrontId ? String(gallery.selectedFrontId) : ""}
-                    options={frontOptions}
-                    onChange={(value) => gallery.setSelectedFrontId(value ? Number(value) : null)}
-                    placeholder="Todos los frentes"
-                />
-
-                <FilterSelect
-                    label="Localidad"
-                    value={gallery.selectedLocalityId ? String(gallery.selectedLocalityId) : ""}
-                    options={localityOptions}
-                    onChange={(value) => gallery.setSelectedLocalityId(value ? Number(value) : null)}
-                    placeholder="Todas las localidades"
-                />
-
-                <FilterSelect
-                    label="Grupo"
-                    value={gallery.selectedGroup || ""}
-                    options={groupOptions}
-                    onChange={(value) => gallery.setSelectedGroup(value || null)}
-                    placeholder="Todos los grupos"
-                />
-
-                <FilterSelect
-                    label="Actividad"
-                    value={gallery.selectedActivityId ? String(gallery.selectedActivityId) : ""}
-                    options={activityOptions}
-                    onChange={(value) => gallery.setSelectedActivityId(value ? Number(value) : null)}
-                    placeholder="Todas las actividades"
-                />
-
+                <FilterSelect label="Localidad" value={gallery.selectedLocalityId ? String(gallery.selectedLocalityId) : ""} options={localityOptions} onChange={(value) => gallery.setSelectedLocalityId(value ? Number(value) : null)} placeholder="Todas las localidades" />
+                <FilterSelect label="Frente" value={gallery.selectedFrontId ? String(gallery.selectedFrontId) : ""} options={frontOptions} onChange={(value) => gallery.setSelectedFrontId(value ? Number(value) : null)} placeholder="Todos los frentes" />
                 <div>
-                    <label style={{ ...styles.label, fontSize: '11px', marginBottom: '4px', display: 'block' }}>
-                        DNI (Reg. Usuarios)
-                    </label>
-                    <input
-                        type="text"
-                        value={gallery.dniFilter}
-                        onChange={(e) => gallery.setDniFilter(e.target.value)}
-                        placeholder="Buscar por DNI..."
-                        style={{
-                            width: '100%',
-                            padding: '8px 12px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            backgroundColor: '#FFFFFF',
-                            color: '#334155',
-                            fontSize: '14px',
-                            boxSizing: 'border-box',
-                        }}
-                    />
+                    <label style={{ ...styles.label, fontSize: '11px', marginBottom: '4px', display: 'block' }}>DNI (Reg. Usuarios)</label>
+                    <input type="text" value={gallery.dniFilter} onChange={(e) => gallery.setDniFilter(e.target.value)} placeholder="Buscar por DNI..." style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontSize: '14px', boxSizing: 'border-box' }} />
                 </div>
-
                 <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-                    <button 
-                        type="button" 
-                        onClick={gallery.clearFilters} 
-                        style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}
-                    >
-                        Limpiar filtros
-                    </button>
+                    <button type="button" onClick={gallery.clearFilters} style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}>Limpiar filtros</button>
                 </div>
             </div>
+
+            {breadcrumbParts.length > 0 && (
+                <>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #E2E8F0', marginBottom: '8px' }}>
+                    {breadcrumbParts.map((part, index) => (
+                      <React.Fragment key={index}>
+                        <span onClick={part.onClick} style={{ fontSize: '14px', fontWeight: part.onClick ? '700' : '500', color: part.onClick ? '#004080' : '#475569', cursor: part.onClick ? 'pointer' : 'default', textDecoration: 'none' }}>
+                          {part.name}
+                        </span>
+                        {index < breadcrumbParts.length - 1 && <span style={{ color: '#94A3B8' }}>/</span>}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 16px', marginBottom: '16px' }}>
+                    <button 
+                        onClick={handleDownloadFolder}
+                        disabled={isDownloadingFolder}
+                        style={{ 
+                            ...styles.btnPrimary, 
+                            margin: 0, 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '8px', 
+                            fontSize: '13px', 
+                            padding: '8px 16px',
+                            backgroundColor: isDownloadingFolder ? '#94A3B8' : styles.btnPrimary.backgroundColor,
+                            border: 'none',
+                            color: '#FFFFFF'
+                        }}
+                    >
+                        {isDownloadingFolder ? (
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ animation: 'spin 1s linear infinite' }}>
+                                <path d="M12 2V6C12 6.55228 12.4477 7 13 7H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                                <path d="M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                            </svg>
+                        ) : (
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M19 9H15V3H9V9H5L12 16L19 9ZM5 18V20H19V18H5Z" fill="currentColor"/>
+                            </svg>
+                        )}
+                        {isDownloadingFolder ? 'Descargando...' : 'Descargar carpeta'}
+                    </button>
+                  </div>
+                </>
+            )}
 
             {selectedRecordId && renderDetail()}
 
             <div style={{ display: 'flex', flexDirection: 'column' }}>
                 {isLoading ? (
-                    <div style={{padding:'40px', textAlign:'center', color:'#64748B'}}>Cargando galería...</div>
-                ) : records?.length === 0 ? (
-                    <div style={{padding:'40px', textAlign:'center', color:'#64748B', fontStyle:'italic'}}>
-                        No se han encontrado registros.
-                    </div>
+                    <div style={{padding:'40px', textAlign:'center', color:'#64748B'}}>Cargando...</div>
                 ) : (
                     <>
-                        <div style={styles.grid}>
-                            {paginatedRecords.map(rec => {
-                                const primaryLabel = getPrimaryRecordLabel(rec);
-                                const imageCount = rec.total_imagenes || 0;
-
-                                return (
-                                <div
-                                    key={rec.id_registro}
-                                    onClick={() => onSelectRecord(rec.id_registro)}
-                                    style={{ ...styles.gridItem, ...styles.galleryCard, position: 'relative' }}
-                                >
-                                    <div style={styles.galleryThumbWrap}>
-                                        {imageCount > 1 && (
-                                            <div style={{
-                                                position: 'absolute',
-                                                top: '10px',
-                                                right: '10px',
-                                                minWidth: '24px',
-                                                height: '24px',
-                                                borderRadius: '999px',
-                                                backgroundColor: 'rgba(15, 23, 42, 0.82)',
-                                                color: '#FFFFFF',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                padding: '0 7px',
-                                                fontSize: '11px',
-                                                fontWeight: '700',
-                                                zIndex: 1
-                                            }}>
-                                                {imageCount}
-                                            </div>
-                                        )}
-                                        {rec.url_foto ? (
-                                            <img src={rec.url_foto} style={styles.galleryThumbImage} loading="lazy" alt="thumb" />
-                                        ) : (
-                                            <span style={{fontSize:'24px', opacity:0.3}}>IMG</span>
-                                        )}
-                                    </div>
-                                    <div style={{ ...styles.galleryTextWrap, flexDirection: 'column', gap: '4px', alignItems: 'flex-start', justifyContent: 'center' }}>
-                                        <span style={{ ...styles.galleryText, textAlign: 'left', WebkitLineClamp: 2 }}>
-                                            {primaryLabel}
-                                        </span>
-                                        {rec.nombre_actividad && (
-                                            <span style={{
-                                                fontSize: '10px',
-                                                color: '#64748B',
-                                                lineHeight: '1.35',
-                                                textAlign: 'left',
-                                                display: '-webkit-box',
-                                                WebkitLineClamp: 2,
-                                                WebkitBoxOrient: 'vertical',
-                                                overflow: 'hidden',
-                                                width: '100%'
-                                            }}>
-                                                {rec.nombre_actividad}
-                                            </span>
-                                        )}
-                                    </div>
+                        {currentFolderLevel && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            {currentFolderLevel.items.length === 0 ? (
+                               <div style={{padding:'40px', textAlign:'center', color:'#64748B', fontStyle:'italic'}}>Carpeta vacía.</div>
+                            ) : (
+                               currentFolderLevel.items.map(item => (
+                                <div key={item.value} onClick={() => currentFolderLevel.onSelect(item.value)} style={{ ...styles.listItem, padding: '12px 16px', borderRadius: '8px', marginBottom: '4px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                    <svg width="24" height="24" viewBox="0 0 24 24" fill="#94A3B8" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M10 4H4C2.9 4 2.01 4.9 2.01 6L2 18C2 19.1 2.9 20 4 20H20C21.1 20 22 19.1 22 18V8C22 6.9 21.1 6 20 6H12L10 4Z"/>
+                                    </svg>
+                                    <span style={{fontWeight: '600', color: '#334155', fontSize: '14px'}}>{item.label}</span>
+                                  </div>
                                 </div>
-                                );
-                            })}
-                        </div>
-                        {filteredRecords.length > 0 && (
-                            <div style={{ 
-                                display: 'flex', 
-                                justifyContent: 'space-between', 
-                                alignItems: 'center', 
-                                marginTop: '24px',
-                                paddingTop: '16px',
-                                borderTop: '1px solid #E2E8F0',
-                                flexWrap: 'wrap',
-                                gap: '12px'
-                            }}>
+                               ))
+                            )}
+                          </div>
+                        )}
+
+                        {!currentFolderLevel && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
+                                <span style={{fontSize:'12px', color:'#64748B', fontWeight:'600'}}>{filteredRecords?.length || 0} ARCHIVOS</span>
+                            </div>
+                            {records?.length === 0 ? (
+                                <div style={{padding:'40px', textAlign:'center', color:'#64748B', fontStyle:'italic'}}>No se han encontrado archivos.</div>
+                            ) : (
+                                <>
+                                  {paginatedRecords.map(rec => {
+                                      const primaryLabel = getPrimaryRecordLabel(rec);
+                                      return (
+                                        <div key={rec.id_registro} style={{ ...styles.listItem, padding: '8px 16px', borderRadius: '8px', marginBottom: '4px' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
+                                                <svg width="24" height="24" viewBox="0 0 24 24" fill="#94A3B8" xmlns="http://www.w3.org/2000/svg" style={{flexShrink: 0}}>
+                                                    <path d="M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z"/>
+                                                </svg>
+                                                <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                                                    <span style={{ fontWeight: '600', color: '#334155', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{primaryLabel}</span>
+                                                    <span style={{ fontSize: '12px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{rec.nombre_actividad || "Registro"}</span>
+                                                </div>
+                                            </div>
+                                            <div style={{ position: 'relative' }}>
+                                                <button onClick={(e) => { e.stopPropagation(); setActiveMenuId(activeMenuId === rec.id_registro ? null : rec.id_registro); }} style={{ background: 'none', border: 'none', padding: '8px', cursor: 'pointer', color: '#64748B', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 8C13.1 8 14 7.1 14 6C14 4.9 13.1 4 12 4C10.9 4 10 4.9 10 6C10 7.1 10.9 8 12 8ZM12 10C10.9 10 10 10.9 10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10ZM12 16C10.9 16 10 16.9 10 18C10 19.1 10.9 20 12 20C13.1 20 14 19.1 14 18C14 16.9 13.1 16 12 16Z"/></svg>
+                                                </button>
+                                                {activeMenuId === rec.id_registro && (
+                                                    <>
+                                                        <div onClick={(e) => { e.stopPropagation(); setActiveMenuId(null); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 10 }}></div>
+                                                        <div style={{ position: 'absolute', right: 0, top: '100%', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)', zIndex: 20, minWidth: '150px', overflow: 'hidden' }}>
+                                                            <button 
+                                                                onClick={(e) => { e.stopPropagation(); handleDownloadRecord(rec); setActiveMenuId(null); }} 
+                                                                style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', borderBottom: '1px solid #F1F5F9', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
+                                                            >
+                                                                Descargar
+                                                            </button>
+                                                            <button 
+                                                                onClick={(e) => { e.stopPropagation(); onSelectRecord(rec.id_registro); setActiveMenuId(null); }} 
+                                                                style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
+                                                            >
+                                                                Ver detalles
+                                                            </button>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
+                                        </div>
+                                      );
+                                  })}
+                                </>
+                            )}
+                          </div>
+                        )}
+
+                        {!currentFolderLevel && filteredRecords.length > 0 && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #E2E8F0', flexWrap: 'wrap', gap: '12px' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <label style={{ fontSize: '12px', color: '#64748B', fontWeight: '600' }}>Mostrar:</label>
-                                    <select 
-                                        value={itemsPerPage} 
-                                        onChange={(e) => setItemsPerPage(Number(e.target.value))}
-                                        style={{
-                                            padding: '4px 8px',
-                                            borderRadius: '6px',
-                                            border: '1px solid #CBD5E1',
-                                            fontSize: '12px',
-                                            color: '#334155',
-                                            backgroundColor: '#FFFFFF',
-                                            cursor: 'pointer'
-                                        }}
-                                    >
+                                    <select value={itemsPerPage} onChange={(e) => setItemsPerPage(Number(e.target.value))} style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '12px', color: '#334155', backgroundColor: '#FFFFFF', cursor: 'pointer' }}>
                                         <option value={20}>20</option>
                                         <option value={50}>50</option>
                                         <option value={100}>100</option>
                                         <option value={filteredRecords.length}>Todos</option>
                                     </select>
                                 </div>
-
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                                    <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '600' }}>
-                                        Página {validCurrentPage} de {totalPages}
-                                    </span>
+                                    <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '600' }}>Página {validCurrentPage} de {totalPages}</span>
                                     <div style={{ display: 'flex', gap: '8px' }}>
-                                        <button 
-                                            onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                                            disabled={validCurrentPage === 1}
-                                            style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}
-                                        >
-                                            Anterior
-                                        </button>
-                                        <button 
-                                            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                                            disabled={validCurrentPage === totalPages}
-                                            style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}
-                                        >
-                                            Siguiente
-                                        </button>
+                                        <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={validCurrentPage === 1} style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}>Anterior</button>
+                                        <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={validCurrentPage === totalPages} style={{ ...styles.btnSecondary, margin: 0, width: '100%', height: '38px', fontSize: '12px' }}>Siguiente</button>
                                     </div>
                                 </div>
                             </div>

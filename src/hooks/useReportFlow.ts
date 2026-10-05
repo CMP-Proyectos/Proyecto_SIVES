@@ -521,12 +521,13 @@ export function useReportFlow() {
     const timestamp = Date.now();
 
     const currentProject = catalog.projects.find(p => p.ID_Proyectos === catalog.selectedProjectId);
-    const currentFront = catalog.fronts.find(f => f.ID_Frente === catalog.selectedFrontId);
     const currentLocality = catalog.localities.find(l => l.ID_Localidad === catalog.selectedLocalityId);
 
     const folderProject = sanitizeName(currentProject?.Proyecto_Nombre || "General");
-    const folderFront = sanitizeName(currentFront?.Nombre_Frente || "Sin_Frente");
-    const folderLocality = sanitizeName(currentLocality?.Nombre_Localidad || "Sin_Localidad");
+    const folderItem = sanitizeName(catalog.selectedItem || "Sin_Seccion");
+    const folderDetail = sanitizeName(catalog.selectedDetail?.Nombre_Detalle || "Sin_Especialidad");
+    const folderGroup = sanitizeName(catalog.selectedGroup || "Sin_Grupo");
+    const folderActivity = sanitizeName(catalog.selectedActivity?.Nombre_Actividad || "Sin_Actividad");
     const localityTag = sanitizeName(currentLocality?.Nombre_Localidad || "Sin_Localidad").substring(0, 30);
     const dniTag = isRegistro && catalog.registroData?.dni ? `_${catalog.registroData.dni}` : "";
 
@@ -545,7 +546,7 @@ export function useReportFlow() {
         file,
         order,
         fileName,
-        path: `${folderProject}/${folderFront}/${folderLocality}/${fileName}`,
+        path: `${folderProject}/${folderItem}/${folderDetail}/${folderGroup}/${folderActivity}/${fileName}`,
         fileType: file.type || (isArchivo ? "application/octet-stream" : "image/jpeg"),
       });
     });
