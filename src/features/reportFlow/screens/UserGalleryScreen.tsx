@@ -440,7 +440,7 @@ export const UserGalleryScreen = ({
 
     setIsDownloadingFolder(true);
     try {
-      const { data, error } = await supabase.functions.invoke('download-folder-zip', {
+      const { data, error } = await supabase.functions.invoke('rapid-responder', {
         body: { bucket: 'user-assets', folderPath }
       });
 
