@@ -4,23 +4,11 @@ import { styles } from "../../../theme/styles";
 import type { UseMapFlowResult } from "../../../hooks/flow/useMapFlow";
 import { isCuadroTexto, isEncuesta, isRegistroUsuarios } from "../../../utils/activity";
 
-type Option = {
-  value: string;
-  label: string;
-};
+import { FilterSelect, type Option } from "../components/FilterSelect";
 
 type Props = {
   isOnline: boolean;
   map: UseMapFlowResult;
-};
-
-type FilterSelectProps = {
-  label: string;
-  value: string;
-  options: Option[];
-  onChange: (value: string) => void;
-  placeholder: string;
-  disabled?: boolean;
 };
 
 const toggleButtonStyle = (isActive: boolean): React.CSSProperties => ({
@@ -34,36 +22,6 @@ const toggleButtonStyle = (isActive: boolean): React.CSSProperties => ({
   fontWeight: "600",
   cursor: "pointer",
 });
-
-const FilterSelect = ({
-  label,
-  value,
-  options,
-  onChange,
-  placeholder,
-  disabled = false,
-}: FilterSelectProps) => (
-  <div>
-    <label style={styles.label}>{label}</label>
-    <select
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      disabled={disabled}
-      style={{
-        ...styles.selects,
-        opacity: disabled ? 0.6 : 1,
-        cursor: disabled ? "not-allowed" : "pointer",
-      }}
-    >
-      <option value="">{placeholder}</option>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
-  </div>
-);
 
 const buildRecordMeta = (label: string, value: string | null | undefined) => (
   <div

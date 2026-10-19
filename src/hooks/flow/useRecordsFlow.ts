@@ -12,6 +12,7 @@ import {
 } from "../../repositories/records.repository";
 import type { SecondaryImageInfo, UserRecord } from "../../types/records.types";
 import { isRegistroUsuarios } from "../../utils/activity";
+import { triggerBrowserDownload } from "../../utils/download";
 
 export function useRecordsFlow(
     sessionUserId: string | undefined,
@@ -66,7 +67,7 @@ export function useRecordsFlow(
     } finally {
       setIsLoadingRecords(false);
     }
-  }, [sessionUserId]);
+  }, [sessionUserId, esEspecialista, esSupervisor, esVisualizador]);
 
   const requestDeleteRecord = (i: UserRecord) => {
     setConfirmModal({
@@ -109,6 +110,7 @@ export function useRecordsFlow(
     try {
       await updateRecordWithOptionalImage({
         recordId: item.id_registro,
+        checkedActivityId: item.id_verificada,
         comment: editComment,
         latitud: editLatitud,
         longitud: editLongitud,
@@ -132,11 +134,15 @@ export function useRecordsFlow(
       }
 
       if (editIsMultiFile) {
-        await updateDetallesPadron(item.id_registro, {
-          DNI: editDni,
-          Nombre: editNombre,
-          "Tipo de Predio": editTipoPredio,
-        });
+        await updateDetallesPadron(
+          item.id_registro,
+          {
+            DNI: editDni,
+            Nombre: editNombre,
+            "Tipo de Predio": editTipoPredio,
+          },
+          item.id_verificada
+        );
       }
 
       showToast("Actualizado", "success");
@@ -240,13 +246,7 @@ export function useRecordsFlow(
 
     const csvContent = [headers.join(";"), ...rows].join("\n");
     const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `Registros_${new Date().toISOString().split("T")[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerBrowserDownload(blob, `Registros_${new Date().toISOString().split("T")[0]}.csv`);
   };
 
   return {

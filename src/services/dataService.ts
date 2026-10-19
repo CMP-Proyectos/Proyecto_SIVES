@@ -7,6 +7,7 @@ import type {
   RegistroImagenPayload,
   RegistroRow,
   UserRecord,
+  UserRecordImage,
 } from "../types/records.types";
 
 export { supabase };
@@ -261,6 +262,41 @@ const toNullableString = (value: unknown) => {
   return text ? text : null;
 };
 
+export const resolveFileName = (
+  nombre?: string | null,
+  ruta?: string | null,
+  url?: string | null,
+  fallbackBase = "archivo",
+  fallbackExt = "jpg"
+): string => {
+  if (nombre && nombre.trim()) {
+    const trimmed = nombre.trim();
+    if (/\.[a-zA-Z0-9]{2,5}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+
+  if (ruta && ruta.trim()) {
+    const fromRuta = ruta.split("/").pop()?.split("?")[0];
+    if (fromRuta && /\.[a-zA-Z0-9]{2,5}$/.test(fromRuta)) {
+      return decodeURIComponent(fromRuta);
+    }
+  }
+
+  if (url && url.trim()) {
+    const fromUrl = url.split("?")[0].split("/").pop();
+    if (fromUrl && /\.[a-zA-Z0-9]{2,5}$/.test(fromUrl)) {
+      return decodeURIComponent(fromUrl);
+    }
+  }
+
+  if (nombre && nombre.trim()) {
+    return `${nombre.trim()}.${fallbackExt}`;
+  }
+
+  return `${fallbackBase}.${fallbackExt}`;
+};
+
 export const isValidCoordinate = (lat: number | null | undefined, lng: number | null | undefined) =>
   typeof lat === "number" &&
   typeof lng === "number" &&
@@ -364,24 +400,23 @@ export const getActivitiesByIds = (activityIds: number[]) => {
 };
 
 export const clearCatalogCache = async () => {
-  await db.catalog_projects.clear();
-  await db.catalog_fronts.clear();
-  await db.catalog_localities.clear();
-  await db.catalog_details.clear();
-  await db.catalog_activities.clear();
-  await db.history_cache.clear();
-  await db.activity_properties_cache.clear();
+  await Promise.all([
+    db.catalog_projects.clear(),
+    db.catalog_fronts.clear(),
+    db.catalog_localities.clear(),
+    db.catalog_details.clear(),
+    db.catalog_predios.clear(),
+    db.catalog_activities.clear(),
+    db.history_cache.clear(),
+    db.activity_properties_cache.clear(),
+  ]);
 };
 
 export const clearAllLocalData = async () => {
-  await db.pendingUploads.clear();
-  await db.catalog_projects.clear();
-  await db.catalog_fronts.clear();
-  await db.catalog_localities.clear();
-  await db.catalog_details.clear();
-  await db.catalog_activities.clear();
-  await db.history_cache.clear();
-  await db.activity_properties_cache.clear();
+  await Promise.all([
+    clearCatalogCache(),
+    db.pendingUploads.clear(),
+  ]);
 };
 
 export const uploadEvidence = async (bucket: string, path: string, file: Blob, type: string) => {
@@ -451,7 +486,7 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
   while (moreData) {
     let query = supabase
       .from("Registros")
-      .select("ID_Registros, Fecha_Subida, URL_Archivo, Comentario, Ruta_Archivo, Bucket, ID_Verificada, user_id, id_proyecto, Ohms, Especialista, Supervisor");
+      .select("ID_Registros, Fecha_Subida, URL_Archivo, Comentario, Ruta_Archivo, Bucket, ID_Verificada, user_id, id_proyecto, Ohms, Especialista, Supervisor, Nombre_Archivo");
 
     if (!isPrivileged) {
       query = query.eq("user_id", userId);
@@ -482,49 +517,131 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
   
   if (verificadaIds.length > 0) {
     const idChunks = chunkArray(verificadaIds, 1000);
-    
-    for (const chunk of idChunks) {
-      const { data: checkedRows, error: checkedError } = await supabase
-        .from("Actividad_Verificada")
-        .select("ID_Verificada, ID_DetallesActividad, Latitud, Longitud, Cantidad")
-        .in("ID_Verificada", chunk);
+    const results = await Promise.all(
+      idChunks.map((chunk) =>
+        supabase
+          .from("Actividad_Verificada")
+          .select("ID_Verificada, ID_DetallesActividad, Latitud, Longitud, Cantidad")
+          .in("ID_Verificada", chunk)
+      )
+    );
 
-      if (checkedError) throw checkedError;
-
-      for (const row of (checkedRows || []) as CheckedActivityRow[]) {
+    for (const res of results) {
+      if (res.error) throw res.error;
+      for (const row of (res.data || []) as CheckedActivityRow[]) {
         checkedById.set(row.ID_Verificada, row);
       }
     }
   }
 
   const recordIds = allRegistros.map((record) => record.ID_Registros);
+  const recordIdSet = new Set(recordIds);
   const imageCountByRecordId = new Map<number, number>();
+  const imagesByRecordId = new Map<number, UserRecordImage[]>();
   const userDetailsByRecordId = new Map<number, { correo: string | null; dni: string | null; nombre: string | null }>();  
+
   if (recordIds.length > 0) {
-    const recordIdChunks = chunkArray(recordIds, 1000);
+    let loadedAllDirectly = false;
 
-    for (const chunk of recordIdChunks) {
-      const { data: imageRows, error: imageError } = await supabase
-        .from("Registro_Imagenes")
-        .select("ID_Registro")
-        .in("ID_Registro", chunk);
+    if (isPrivileged) {
+      try {
+        let from = 0;
+        const step = 1000;
+        let moreImages = true;
 
-      if (imageError) throw imageError;
+        while (moreImages) {
+          const { data: imageRows, error: imageError } = await supabase
+            .from("Registro_Imagenes")
+            .select("ID_Registro, Nombre_Archivo, URL_Archivo, Ruta_Archivo, Orden")
+            .order("ID_Registro", { ascending: true })
+            .range(from, from + step - 1);
 
-      for (const row of (imageRows || []) as RecordImageCountRow[]) {
-        const recordId = row.ID_Registro;
-        if (!recordId) continue;
-        imageCountByRecordId.set(recordId, (imageCountByRecordId.get(recordId) || 0) + 1);
+          if (imageError) throw imageError;
+
+          if (imageRows && imageRows.length > 0) {
+            for (const row of imageRows) {
+              const recordId = row.ID_Registro;
+              if (!recordId || !recordIdSet.has(recordId)) continue;
+              imageCountByRecordId.set(recordId, (imageCountByRecordId.get(recordId) || 0) + 1);
+
+              if (!imagesByRecordId.has(recordId)) {
+                imagesByRecordId.set(recordId, []);
+              }
+              imagesByRecordId.get(recordId)!.push({
+                url: row.URL_Archivo || "",
+                ruta: row.Ruta_Archivo || "",
+                nombre: resolveFileName(row.Nombre_Archivo, row.Ruta_Archivo, row.URL_Archivo),
+                orden: row.Orden || 1,
+              });
+            }
+            from += step;
+            moreImages = imageRows.length === step;
+          } else {
+            moreImages = false;
+          }
+        }
+        loadedAllDirectly = true;
+      } catch (err) {
+        console.warn("[records] Direct pagination on Registro_Imagenes failed, falling back to chunked query:", err);
       }
+    }
 
-      const { data: correoRows, error: correoError } = await supabase
-        .from("vista_registros_drive")
-        .select("ID_Registros, Correo, DNI, Nombre_Predio")
-        .in("ID_Registros", chunk);
+    if (!loadedAllDirectly) {
+      const recordIdChunks = chunkArray(recordIds, 150);
 
-      if (correoError) throw correoError;
+      for (const chunk of recordIdChunks) {
+        let from = 0;
+        const step = 1000;
+        let moreImages = true;
 
-      for (const row of (correoRows || [])) {
+        while (moreImages) {
+          const { data: imageRows, error: imageError } = await supabase
+            .from("Registro_Imagenes")
+            .select("ID_Registro, Nombre_Archivo, URL_Archivo, Ruta_Archivo, Orden")
+            .in("ID_Registro", chunk)
+            .order("Orden", { ascending: true })
+            .range(from, from + step - 1);
+
+          if (imageError) throw imageError;
+
+          if (imageRows && imageRows.length > 0) {
+            for (const row of imageRows) {
+              const recordId = row.ID_Registro;
+              if (!recordId) continue;
+              imageCountByRecordId.set(recordId, (imageCountByRecordId.get(recordId) || 0) + 1);
+
+              if (!imagesByRecordId.has(recordId)) {
+                imagesByRecordId.set(recordId, []);
+              }
+              imagesByRecordId.get(recordId)!.push({
+                url: row.URL_Archivo || "",
+                ruta: row.Ruta_Archivo || "",
+                nombre: resolveFileName(row.Nombre_Archivo, row.Ruta_Archivo, row.URL_Archivo),
+                orden: row.Orden || 1,
+              });
+            }
+            from += step;
+            moreImages = imageRows.length === step;
+          } else {
+            moreImages = false;
+          }
+        }
+      }
+    }
+
+    const driveChunks = chunkArray(recordIds, 200);
+    const driveResults = await Promise.all(
+      driveChunks.map((chunk) =>
+        supabase
+          .from("vista_registros_drive")
+          .select("ID_Registros, Correo, DNI, Nombre_Predio")
+          .in("ID_Registros", chunk)
+      )
+    );
+
+    for (const res of driveResults) {
+      if (res.error) throw res.error;
+      for (const row of (res.data || [])) {
         if (row.ID_Registros) {
           userDetailsByRecordId.set(row.ID_Registros, { 
             correo: row.Correo || null, 
@@ -558,6 +675,41 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
     const project = front ? projectById.get(front.ID_Proyecto) : undefined;
     const activity = detail ? activityById.get(detail.ID_Actividad) : undefined;
 
+    const recordImages = imagesByRecordId.get(record.ID_Registros) || [];
+    recordImages.sort((a, b) => (a.orden || 1) - (b.orden || 1));
+
+    const hasPrimary = recordImages.some((img) => 
+      img.orden === 1 || 
+      (record.URL_Archivo && img.url === record.URL_Archivo) ||
+      (record.Ruta_Archivo && img.ruta === record.Ruta_Archivo)
+    );
+
+    const mergedImages = [...recordImages];
+    if (!hasPrimary && (record.URL_Archivo || record.Ruta_Archivo)) {
+      mergedImages.unshift({
+        url: record.URL_Archivo || "",
+        ruta: record.Ruta_Archivo || "",
+        nombre: resolveFileName(
+          record.Nombre_Archivo,
+          record.Ruta_Archivo,
+          record.URL_Archivo,
+          locality?.Nombre_Localidad ? `${locality.Nombre_Localidad}_${record.ID_Registros}` : `registro_${record.ID_Registros}`,
+          "jpg"
+        ),
+        orden: 1,
+      });
+    }
+
+    mergedImages.sort((a, b) => (a.orden || 1) - (b.orden || 1));
+
+    const mainRecordFileName = resolveFileName(
+      record.Nombre_Archivo,
+      record.Ruta_Archivo,
+      record.URL_Archivo,
+      locality?.Nombre_Localidad ? `${locality.Nombre_Localidad}_${record.ID_Registros}` : `registro_${record.ID_Registros}`,
+      "jpg"
+    );
+
     return {
       id_registro: record.ID_Registros,
       id_verificada: record.ID_Verificada,
@@ -572,6 +724,7 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
       nombre_subestacion: detail?.Subestacion || null,
       comentario: record.Comentario,
       ruta_archivo: record.Ruta_Archivo,
+      nombre_archivo: mainRecordFileName,
       bucket: record.Bucket,
       latitud: checked?.Latitud ?? detail?.Latitud ?? null,
       longitud: checked?.Longitud ?? detail?.Longitud ?? null,
@@ -582,7 +735,8 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
       id_actividad: activity?.ID_Actividad ?? null,
       nombre_proyecto: project?.Proyecto_Nombre,
       nombre_frente: front?.Nombre_Frente,
-      total_imagenes: imageCountByRecordId.get(record.ID_Registros) || (record.URL_Archivo ? 1 : 0),
+      total_imagenes: mergedImages.length,
+      imagenes: mergedImages,
       cantidad: checked?.Cantidad ?? 0,
       ohms: record.Ohms ?? null,
       supervisor: record.Supervisor,

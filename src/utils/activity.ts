@@ -1,9 +1,6 @@
-export const normalizeText = (value?: string | null) =>
-  (value ?? "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim();
+import { normalizeText } from "./text";
+
+export { normalizeText };
 
 export const isCuadroTexto = (actividad?: {
   Grupo?: string | null;

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { styles } from '../../../theme/styles';
 import { isCuadroTexto, isEncuesta, getOpcionesSeleccion, isRegistroUsuarios } from "../../../utils/activity";
+import { ActivityDynamicFields } from './ActivityDynamicFields';
 
 interface Props {
   open: boolean;
@@ -322,59 +323,13 @@ export const PhotoEditModal = ({
             </div>
           )}
 
-          {isPatActivity && (
-            <div style={{ marginTop: "14px" }}>
-              <label style={styles.label}>Resistividad</label>           
-              <input
-                type="number"
-                inputMode="decimal"
-                step="any"
-                min="0"
-                value={especificacion}
-                onChange={(event) => onEspecificacionChange(event.target.value)}
-                placeholder="Ingrese la resistividad"
-                style={styles.input}
-              />
-            </div>
-          )}
-
-          {isEncuestaActivity && (
-            <div style={{ marginTop: "14px" }}>
-              <label style={styles.label}>Documento de Identidad (DNI) / Encuestado</label>           
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={8}
-                value={especificacion}
-                onChange={(event) => {
-                  const valor = event.target.value.replace(/\D/g, '').slice(0, 8);
-                  onEspecificacionChange(valor);
-                }}
-                placeholder="Ej: 02345676 (8 dígitos)"
-                style={styles.input}
-              />
-            </div>
-          )}
-
-          {isSeleccion && Array.isArray(isSeleccion) && (
-            <div style={{ marginTop: "14px" }}>
-              <select
-                value={especificacion}
-                onChange={(e) => onEspecificacionChange(e.target.value)}
-                style={styles.input}
-              >
-                <option value="" disabled>
-                  Seleccione una opción
-                </option>
-                {isSeleccion.map((opcion) => (
-                  <option key={opcion.value} value={opcion.value}>
-                    {opcion.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <ActivityDynamicFields
+            isPatActivity={isPatActivity}
+            isEncuesta={isEncuestaActivity}
+            isSeleccion={isSeleccion}
+            value={especificacion}
+            onChange={onEspecificacionChange}
+          />
 
         <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
           <button onClick={onClose} style={{ ...styles.btnSecondary, width: '50%' }}>

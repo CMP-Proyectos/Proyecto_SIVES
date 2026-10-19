@@ -43,8 +43,9 @@ export async function updateRecordInfo(recordId: number, updates: RecordUpdatePa
   if (error) throw error;
 }
 
-export async function updateCoordenadas(recordId: number, updates: UpdateCoordenadas): Promise<void> {
-  
+async function resolveVerificadaId(recordId: number, knownVerificadaId?: number | null): Promise<number> {
+  if (knownVerificadaId) return knownVerificadaId;
+
   const { data: registroData, error: fetchError } = await supabase
     .from("Registros")
     .select("ID_Verificada")
@@ -56,33 +57,35 @@ export async function updateCoordenadas(recordId: number, updates: UpdateCoorden
     throw new Error("No se encontró un ID_Verificada para este registro.");
   }
 
+  return registroData.ID_Verificada;
+}
+
+export async function updateCoordenadas(
+  recordId: number,
+  updates: UpdateCoordenadas,
+  knownVerificadaId?: number | null
+): Promise<void> {
+  const verificadaId = await resolveVerificadaId(recordId, knownVerificadaId);
+
   const { error: updateError } = await supabase
     .from("Actividad_Verificada")
     .update(updates)
-    .eq("ID_Verificada", registroData.ID_Verificada);
+    .eq("ID_Verificada", verificadaId);
 
   if (updateError) throw updateError;
 }
 
 export async function updateDetallesPadron(
   recordId: number,
-  data: { DNI?: string; Nombre?: string; "Tipo de Predio"?: string }
+  data: { DNI?: string; Nombre?: string; "Tipo de Predio"?: string },
+  knownVerificadaId?: number | null
 ): Promise<void> {
-  const { data: registroData, error: fetchError } = await supabase
-    .from("Registros")
-    .select("ID_Verificada")
-    .eq("ID_Registros", recordId)
-    .single();
-
-  if (fetchError) throw fetchError;
-  if (!registroData || !registroData.ID_Verificada) {
-    throw new Error("No se encontró un ID_Verificada para este registro.");
-  }
+  const verificadaId = await resolveVerificadaId(recordId, knownVerificadaId);
 
   const { error: updateError } = await supabase
     .from("Detalles_Padron")
     .update(data)
-    .eq("ID_Verificada", registroData.ID_Verificada);
+    .eq("ID_Verificada", verificadaId);
 
   if (updateError) throw updateError;
 }
@@ -224,7 +227,7 @@ export async function updateRecordWithOptionalImage(
   }
 
   await updateRecordInfo(params.recordId, updates);
-  await updateCoordenadas(params.recordId, coordenadas);
+  await updateCoordenadas(params.recordId, coordenadas, params.checkedActivityId);
 }
 
 export async function getMaxImageOrder(recordId: number): Promise<number> {

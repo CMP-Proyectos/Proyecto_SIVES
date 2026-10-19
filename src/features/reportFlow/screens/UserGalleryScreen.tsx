@@ -1,10 +1,15 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { styles } from '../../../theme/styles';
 import type { UserRecord } from '../../../types/records.types';
-import { useReportFlow } from "../../../hooks/useReportFlow";
 import { isRegistroUsuarios } from '../../../utils/activity';
+import { sanitizeName } from '../../../utils/text';
 import { supabase } from '../../../services/supabaseClient';
+import { resolveFileName } from '../../../services/dataService';
 import JSZip from 'jszip';
+
+import type { UseGalleryFlowResult } from '../../../hooks/flow/useGalleryFlow';
+import { FilterSelect } from '../components/FilterSelect';
+import { triggerBrowserDownload, downloadRemoteFile } from '../../../utils/download';
 
 interface Props {
     records: UserRecord[];
@@ -18,71 +23,35 @@ interface Props {
         tipoColumna: 'Supervisor' | 'Especialista', 
         valorActual: number | null
     ) => Promise<void>;
+    gallery: UseGalleryFlowResult;
+    isSupervisor?: boolean;
+    isEspecialista?: boolean;
+    isVisualizador?: boolean;
 }
 
-type Option = {
-  value: string;
-  label: string;
-};
-
-type FilterSelectProps = {
-  label: string;
-  value: string;
-  options: Option[];
-  onChange: (value: string) => void;
-  placeholder: string;
-  disabled?: boolean;
-};
-
-const FilterSelect = ({
-  label,
-  value,
-  options,
-  onChange,
-  placeholder,
-  disabled = false,
-}: FilterSelectProps) => (
-  <div>
-    <label style={{ ...styles.label, fontSize: '11px', marginBottom: '4px', display: 'block' }}>{label}</label>
-    <select
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      disabled={disabled}
-      style={{
-        ...styles.selects,
-        width: '100%',
-        padding: '8px 12px',
-        borderRadius: '8px',
-        border: '1px solid #CBD5E1',
-        backgroundColor: disabled ? '#F8FAFC' : '#FFFFFF',
-        color: disabled ? '#94A3B8' : '#334155',
-        opacity: disabled ? 0.6 : 1,
-        cursor: disabled ? "not-allowed" : "pointer",
-      }}
-    >
-      <option value="">{placeholder}</option>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
-  </div>
-);
-
 export const UserGalleryScreen = ({
-    records, isLoading, selectedRecordId, onSelectRecord, onDelete, onEdit, actualizarEstado
+    records,
+    isLoading,
+    selectedRecordId,
+    onSelectRecord,
+    onDelete,
+    onEdit,
+    actualizarEstado,
+    gallery,
+    isSupervisor = false,
+    isEspecialista = false,
+    isVisualizador = false,
 }: Props) => {
+    void isVisualizador;
+    const [currentPage, setCurrentPage] = useState(1);
+    const [itemsPerPage, setItemsPerPage] = useState(20);
+    const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+    const [isDownloadingFolder, setIsDownloadingFolder] = useState(false);
+    const [selectedDetailFileIndex, setSelectedDetailFileIndex] = useState(0);
 
-  const flow = useReportFlow();
-  const isSupervisor = flow.sessionUser?.app_metadata?.es_supervisor === true;
-  const isEspecialista = flow.sessionUser?.app_metadata?.es_especialista === true;
-  const isVisualizador = flow.sessionUser?.app_metadata?.es_visualizador === true;
-  const { gallery } = flow;
-  const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(20);
-  const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
-  const [isDownloadingFolder, setIsDownloadingFolder] = useState(false);
+  useEffect(() => {
+    setSelectedDetailFileIndex(0);
+  }, [selectedRecordId]);
 
   const filteredRecords = useMemo(() => {
     if (!records) return [];
@@ -127,19 +96,75 @@ export const UserGalleryScreen = ({
         gallery.selectedActivityName,
         gallery.dniFilter
     ]);
+
+    const filteredFiles = useMemo(() => {
+      type FileItemType = {
+        id: string;
+        record: UserRecord;
+        fileName: string;
+        fileUrl: string;
+        filePath: string;
+        orden: number;
+        extension: string;
+      };
+
+      const list: FileItemType[] = [];
+      filteredRecords.forEach((rec) => {
+        if (rec.imagenes && rec.imagenes.length > 0) {
+          rec.imagenes.forEach((img, idx) => {
+            const fileName = resolveFileName(
+              img.nombre,
+              img.ruta,
+              img.url,
+              rec.nombre_localidad ? `${rec.nombre_localidad}_${rec.id_registro}_${img.orden || idx + 1}` : `archivo_${rec.id_registro}_${img.orden || idx + 1}`,
+              "jpg"
+            );
+            const extension = fileName.split('.').pop()?.toLowerCase() || '';
+            list.push({
+              id: `${rec.id_registro}_${img.orden || idx + 1}_${fileName}_${idx}`,
+              record: rec,
+              fileName,
+              fileUrl: img.url,
+              filePath: img.ruta,
+              orden: img.orden || idx + 1,
+              extension,
+            });
+          });
+        } else if (rec.url_foto || rec.ruta_archivo) {
+          const fileName = resolveFileName(
+            rec.nombre_archivo,
+            rec.ruta_archivo,
+            rec.url_foto,
+            rec.nombre_localidad ? `${rec.nombre_localidad}_${rec.id_registro}_1` : `registro_${rec.id_registro}`,
+            "jpg"
+          );
+          const extension = fileName.split('.').pop()?.toLowerCase() || '';
+          list.push({
+            id: `${rec.id_registro}_1_${fileName}`,
+            record: rec,
+            fileName,
+            fileUrl: rec.url_foto || '',
+            filePath: rec.ruta_archivo || '',
+            orden: 1,
+            extension,
+          });
+        }
+      });
+      return list;
+    }, [filteredRecords]);
   
     useEffect(() => {
         setCurrentPage(1);
-    }, [filteredRecords.length, itemsPerPage]);
+    }, [filteredFiles.length, itemsPerPage]);
 
-    const totalPages = Math.max(1, Math.ceil(filteredRecords.length / itemsPerPage));
+    const totalPages = Math.max(1, Math.ceil(filteredFiles.length / itemsPerPage));
     const validCurrentPage = Math.min(currentPage, totalPages);
 
-    const paginatedRecords = useMemo(() => {
+    const paginatedFiles = useMemo(() => {
         const start = (validCurrentPage - 1) * itemsPerPage;
         const end = start + itemsPerPage;
-        return filteredRecords.slice(start, end);
-    }, [filteredRecords, validCurrentPage, itemsPerPage]);
+        return filteredFiles.slice(start, end);
+    }, [filteredFiles, validCurrentPage, itemsPerPage]);
 
     const projectOptions = gallery.projects.map((project) => ({
         value: String(project.id),
@@ -214,7 +239,21 @@ export const UserGalleryScreen = ({
     const proyectoStr = rec.nombre_proyecto || (rec.bucket ? rec.bucket.replace(/_/g, ' ').toUpperCase() : "GENERAL");
     const primaryLabel = getPrimaryRecordLabel(rec);
     const activityDetailLabel = getActivityDetailLabel(rec);
-    const imageCount = rec.total_imagenes || 0;
+
+    const recFiles = (rec.imagenes && rec.imagenes.length > 0)
+      ? rec.imagenes
+      : (rec.url_foto || rec.ruta_archivo ? [{
+          url: rec.url_foto || "",
+          ruta: rec.ruta_archivo || "",
+          nombre: rec.nombre_archivo || `registro_${rec.id_registro}.jpg`,
+          orden: 1,
+        }] : []);
+
+    const activeFile = recFiles[selectedDetailFileIndex] || recFiles[0];
+    const activeFileName = activeFile ? resolveFileName(activeFile.nombre, activeFile.ruta, activeFile.url) : "";
+    const activeExt = activeFileName.split('.').pop()?.toLowerCase() || '';
+    const isActivePdf = activeExt === 'pdf';
+    const isActiveImage = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(activeExt);
 
     return (
         <div style={styles.detailOverlay}>
@@ -240,10 +279,10 @@ export const UserGalleryScreen = ({
             <div style={styles.detailContent}>
                 <div style={{
                     backgroundColor:'#F1F5F9', border: '1px solid #E2E8F0', borderRadius:'8px',
-                    marginBottom:'24px', display:'flex', justifyContent:'center', alignItems: 'center',
-                    minHeight:'250px', padding: '10px', position: 'relative'
+                    marginBottom: recFiles.length > 1 ? '12px' : '24px', display:'flex', justifyContent:'center', alignItems: 'center',
+                    minHeight:'250px', padding: '16px', position: 'relative'
                 }}>
-                    {imageCount > 1 && (
+                    {recFiles.length > 1 && (
                         <div style={{
                             position: 'absolute',
                             top: '12px',
@@ -251,20 +290,97 @@ export const UserGalleryScreen = ({
                             backgroundColor: 'rgba(15, 23, 42, 0.82)',
                             color: '#FFFFFF',
                             borderRadius: '999px',
-                            padding: '4px 8px',
+                            padding: '4px 10px',
                             fontSize: '11px',
                             fontWeight: '700'
                         }}>
-                            {imageCount}
+                            {selectedDetailFileIndex + 1} / {recFiles.length}
                         </div>
                     )}
-                    {rec.url_foto ? (
-                        <img src={rec.url_foto} style={{maxWidth:'100%', maxHeight:'50vh', objectFit:'contain', borderRadius: '4px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)'}} alt="Evidencia" />
+                    {activeFile?.url ? (
+                        isActiveImage ? (
+                            <img src={activeFile.url} style={{maxWidth:'100%', maxHeight:'50vh', objectFit:'contain', borderRadius: '4px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)'}} alt={activeFileName} />
+                        ) : isActivePdf ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px', textAlign: 'center', padding: '24px' }}>
+                                <div style={{ width: '56px', height: '56px', borderRadius: '12px', backgroundColor: '#FEE2E2', color: '#DC2626', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', fontWeight: '800', border: '1px solid #FECACA' }}>
+                                    PDF
+                                </div>
+                                <span style={{ fontSize: '14px', fontWeight: '600', color: '#1E293B', maxWidth: '320px', wordBreak: 'break-all' }}>
+                                    {activeFileName}
+                                </span>
+                                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                                    <a href={activeFile.url} target="_blank" rel="noopener noreferrer" style={{ ...styles.btnPrimary, margin: 0, textDecoration: 'none', padding: '8px 16px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                        Abrir Documento PDF
+                                    </a>
+                                    <button onClick={() => handleDownloadSingleFile(activeFile.url, activeFileName)} style={{ ...styles.btnSecondary, margin: 0, padding: '8px 16px', fontSize: '13px' }}>
+                                        Descargar
+                                    </button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px', textAlign: 'center', padding: '24px' }}>
+                                <div style={{ width: '56px', height: '56px', borderRadius: '12px', backgroundColor: '#F1F5F9', color: '#64748B', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #CBD5E1' }}>
+                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                                        <path d="M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z"/>
+                                    </svg>
+                                </div>
+                                <span style={{ fontSize: '14px', fontWeight: '600', color: '#1E293B', maxWidth: '320px', wordBreak: 'break-all' }}>
+                                    {activeFileName}
+                                </span>
+                                <button onClick={() => handleDownloadSingleFile(activeFile.url, activeFileName)} style={{ ...styles.btnPrimary, margin: 0, padding: '8px 16px', fontSize: '13px' }}>
+                                    Descargar archivo
+                                </button>
+                            </div>
+                        )
                     ) : (
-                        <div style={{color:'#94A3B8', fontWeight:'600'}}>
-                            SIN IMAGEN DISPONIBLE</div>
+                        <div style={{color:'#94A3B8', fontWeight:'600'}}>SIN ARCHIVO DISPONIBLE</div>
                     )}
                 </div>
+
+                {recFiles.length > 1 && (
+                    <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', padding: '4px 0 16px 0', marginBottom: '16px' }}>
+                        {recFiles.map((file, idx) => {
+                            const fName = resolveFileName(file.nombre, file.ruta, file.url, `archivo_${idx + 1}`);
+                            const fExt = fName.split('.').pop()?.toLowerCase() || '';
+                            const isSelected = idx === selectedDetailFileIndex;
+                            return (
+                                <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => setSelectedDetailFileIndex(idx)}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        padding: '6px 12px',
+                                        borderRadius: '8px',
+                                        border: isSelected ? '2px solid #004080' : '1px solid #CBD5E1',
+                                        backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
+                                        cursor: 'pointer',
+                                        fontSize: '12px',
+                                        fontWeight: isSelected ? '700' : '500',
+                                        color: isSelected ? '#004080' : '#475569',
+                                        flexShrink: 0
+                                    }}
+                                >
+                                    <span style={{
+                                        fontSize: '10px',
+                                        fontWeight: '800',
+                                        padding: '2px 5px',
+                                        borderRadius: '4px',
+                                        backgroundColor: fExt === 'pdf' ? '#FEE2E2' : '#E0F2FE',
+                                        color: fExt === 'pdf' ? '#DC2626' : '#0284C7',
+                                    }}>
+                                        {fExt.toUpperCase() || 'FILE'}
+                                    </span>
+                                    <span style={{ maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {fName}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
                     <div style={{
                         ...styles.card, 
                         padding: '20px', 
@@ -409,17 +525,16 @@ export const UserGalleryScreen = ({
   };
 
   const getFolderLevel = () => {
-    if (!gallery.selectedProjectId) return { level: 'Proyecto', items: projectOptions, onSelect: (val: string) => gallery.setSelectedProjectId(Number(val)) };
-    if (!gallery.selectedItem) return { level: 'Sección', items: itemOptions, onSelect: (val: string) => gallery.setSelectedItem(val) };
-    if (!gallery.selectedStructure) return { level: 'Especialidad', items: structureOptions, onSelect: (val: string) => gallery.setSelectedStructure(val) };
-    if (!gallery.selectedGroup) return { level: 'Grupo', items: groupOptions, onSelect: (val: string) => gallery.setSelectedGroup(val) };
-    if (!gallery.selectedActivityId) return { level: 'Actividad', items: activityOptions, onSelect: (val: string) => gallery.setSelectedActivityId(Number(val)) };
-    return null;
+    if (gallery.dniFilter?.trim()) return null;
+    if (gallery.selectedActivityId) return null;
+    if (gallery.selectedGroup) return { level: 'Actividad', items: activityOptions, onSelect: (val: string) => gallery.setSelectedActivityId(Number(val)) };
+    if (gallery.selectedStructure) return { level: 'Grupo', items: groupOptions, onSelect: (val: string) => gallery.setSelectedGroup(val) };
+    if (gallery.selectedItem) return { level: 'Especialidad', items: structureOptions, onSelect: (val: string) => gallery.setSelectedStructure(val) };
+    if (gallery.selectedProjectId) return { level: 'Sección', items: itemOptions, onSelect: (val: string) => gallery.setSelectedItem(val) };
+    return { level: 'Proyecto', items: projectOptions, onSelect: (val: string) => gallery.setSelectedProjectId(Number(val)) };
   };
 
   const currentFolderLevel = getFolderLevel();
-
-  const sanitizeName = (name: string) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, "_").replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
 
   const getCurrentFolderPath = () => {
     const parts = [];
@@ -447,14 +562,7 @@ export const UserGalleryScreen = ({
       if (error) throw error;
 
       const blob = data instanceof Blob ? data : new Blob([data], { type: 'application/zip' });
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${folderPath.split('/').pop() || 'carpeta'}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      triggerBrowserDownload(blob, `${folderPath.split('/').pop() || 'carpeta'}.zip`);
     } catch (err) {
       console.error("Error al descargar la carpeta:", err);
       alert("Error al descargar la carpeta. Puede que esté vacía o haya ocurrido un problema.");
@@ -463,16 +571,40 @@ export const UserGalleryScreen = ({
     }
   };
 
+  const handleDownloadSingleFile = async (fileUrl: string, fileName: string) => {
+    await downloadRemoteFile(fileUrl, fileName);
+  };
+
   const handleDownloadRecord = async (record: UserRecord) => {
     try {
-      const { data, error } = await supabase
-        .from('Registro_Imagenes')
-        .select('Nombre_Archivo, URL_Archivo')
-        .eq('ID_Registro', record.id_registro);
+      let imagesToDownload: { URL_Archivo: string; Nombre_Archivo: string }[] = [];
+      if (record.imagenes && record.imagenes.length > 0) {
+        imagesToDownload = record.imagenes.map(img => ({ 
+          URL_Archivo: img.url, 
+          Nombre_Archivo: resolveFileName(img.nombre, img.ruta, img.url, `archivo_${img.orden || 1}`) 
+        }));
+      } else {
+        const { data, error } = await supabase
+          .from('Registro_Imagenes')
+          .select('Nombre_Archivo, URL_Archivo, Ruta_Archivo, Orden')
+          .eq('ID_Registro', record.id_registro)
+          .order('Orden', { ascending: true });
 
-      if (error) throw error;
+        if (error) throw error;
+        if (data && data.length > 0) {
+          imagesToDownload = data.map(d => ({ 
+            URL_Archivo: d.URL_Archivo || "", 
+            Nombre_Archivo: resolveFileName(d.Nombre_Archivo, d.Ruta_Archivo, d.URL_Archivo, `archivo_${d.Orden || 1}`) 
+          }));
+        } else if (record.url_foto) {
+          imagesToDownload = [{ 
+            URL_Archivo: record.url_foto, 
+            Nombre_Archivo: resolveFileName(record.nombre_archivo, record.ruta_archivo, record.url_foto, `registro_${record.id_registro}`) 
+          }];
+        }
+      }
 
-      if (!data || data.length === 0) {
+      if (imagesToDownload.length === 0) {
         alert('Este registro no tiene archivos adjuntos.');
         return;
       }
@@ -480,14 +612,14 @@ export const UserGalleryScreen = ({
       const zip = new JSZip();
       let hasFiles = false;
 
-      for (const img of data) {
+      for (const img of imagesToDownload) {
         if (!img.URL_Archivo) continue;
         
         try {
           const response = await fetch(img.URL_Archivo);
           const blob = await response.blob();
           
-          zip.file(img.Nombre_Archivo || `archivo_${Date.now()}.jpg`, blob);
+          zip.file(img.Nombre_Archivo, blob);
           hasFiles = true;
         } catch (fetchErr) {
           console.error("Error fetching file:", fetchErr);
@@ -496,19 +628,7 @@ export const UserGalleryScreen = ({
 
       if (hasFiles) {
         const content = await zip.generateAsync({ type: 'blob' });
-        const blobUrl = window.URL.createObjectURL(content);
-        
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = blobUrl;
-        a.download = `registro_${record.id_registro}.zip`;
-        document.body.appendChild(a);
-        a.click();
-        
-        setTimeout(() => {
-          window.URL.revokeObjectURL(blobUrl);
-          document.body.removeChild(a);
-        }, 1000);
+        triggerBrowserDownload(content, `registro_${record.id_registro}.zip`);
       } else {
         alert("No se pudieron descargar los archivos.");
       }
@@ -559,8 +679,55 @@ export const UserGalleryScreen = ({
                 borderRadius: "12px",
                 border: "1px solid #E2E8F0"
             }}>
-                <FilterSelect label="Localidad" value={gallery.selectedLocalityId ? String(gallery.selectedLocalityId) : ""} options={localityOptions} onChange={(value) => gallery.setSelectedLocalityId(value ? Number(value) : null)} placeholder="Todas las localidades" />
-                <FilterSelect label="Frente" value={gallery.selectedFrontId ? String(gallery.selectedFrontId) : ""} options={frontOptions} onChange={(value) => gallery.setSelectedFrontId(value ? Number(value) : null)} placeholder="Todos los frentes" />
+                <FilterSelect
+                    label="Proyecto"
+                    value={gallery.selectedProjectId ? String(gallery.selectedProjectId) : ""}
+                    options={projectOptions}
+                    onChange={(value) => gallery.setSelectedProjectId(value ? Number(value) : null)}
+                    placeholder="Todos los proyectos"
+                />
+                <FilterSelect
+                    label="Sección"
+                    value={gallery.selectedItem || ""}
+                    options={itemOptions}
+                    onChange={(value) => gallery.setSelectedItem(value || null)}
+                    placeholder="Todas las secciones"
+                />
+                <FilterSelect
+                    label="Especialidad"
+                    value={gallery.selectedStructure || ""}
+                    options={structureOptions}
+                    onChange={(value) => gallery.setSelectedStructure(value || null)}
+                    placeholder="Todas las especialidades"
+                />
+                <FilterSelect
+                    label="Frente"
+                    value={gallery.selectedFrontId ? String(gallery.selectedFrontId) : ""}
+                    options={frontOptions}
+                    onChange={(value) => gallery.setSelectedFrontId(value ? Number(value) : null)}
+                    placeholder="Todos los frentes"
+                />
+                <FilterSelect
+                    label="Localidad"
+                    value={gallery.selectedLocalityId ? String(gallery.selectedLocalityId) : ""}
+                    options={localityOptions}
+                    onChange={(value) => gallery.setSelectedLocalityId(value ? Number(value) : null)}
+                    placeholder="Todas las localidades"
+                />
+                <FilterSelect
+                    label="Grupo"
+                    value={gallery.selectedGroup || ""}
+                    options={groupOptions}
+                    onChange={(value) => gallery.setSelectedGroup(value || null)}
+                    placeholder="Todos los grupos"
+                />
+                <FilterSelect
+                    label="Actividad"
+                    value={gallery.selectedActivityId ? String(gallery.selectedActivityId) : ""}
+                    options={activityOptions}
+                    onChange={(value) => gallery.setSelectedActivityId(value ? Number(value) : null)}
+                    placeholder="Todas las actividades"
+                />
                 <div>
                     <label style={{ ...styles.label, fontSize: '11px', marginBottom: '4px', display: 'block' }}>DNI (Reg. Usuarios)</label>
                     <input type="text" value={gallery.dniFilter} onChange={(e) => gallery.setDniFilter(e.target.value)} placeholder="Buscar por DNI..." style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontSize: '14px', boxSizing: 'border-box' }} />
@@ -644,41 +811,122 @@ export const UserGalleryScreen = ({
                         {!currentFolderLevel && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
-                                <span style={{fontSize:'12px', color:'#64748B', fontWeight:'600'}}>{filteredRecords?.length || 0} ARCHIVOS</span>
+                                <span style={{fontSize:'12px', color:'#64748B', fontWeight:'600'}}>{filteredFiles.length} ARCHIVOS</span>
                             </div>
-                            {records?.length === 0 ? (
+                            {filteredFiles.length === 0 ? (
                                 <div style={{padding:'40px', textAlign:'center', color:'#64748B', fontStyle:'italic'}}>No se han encontrado archivos.</div>
                             ) : (
                                 <>
-                                  {paginatedRecords.map(rec => {
-                                      const primaryLabel = getPrimaryRecordLabel(rec);
+                                  {paginatedFiles.map(fileItem => {
+                                      const primaryLabel = getPrimaryRecordLabel(fileItem.record);
+                                      const isPdf = fileItem.extension === 'pdf';
+                                      const isImage = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(fileItem.extension);
+
                                       return (
-                                        <div key={rec.id_registro} style={{ ...styles.listItem, padding: '8px 16px', borderRadius: '8px', marginBottom: '4px' }}>
+                                        <div 
+                                          key={fileItem.id} 
+                                          style={{ ...styles.listItem, padding: '8px 16px', borderRadius: '8px', marginBottom: '4px', cursor: 'pointer' }}
+                                          onClick={() => {
+                                            if (fileItem.fileUrl) {
+                                              window.open(fileItem.fileUrl, '_blank');
+                                            } else {
+                                              onSelectRecord(fileItem.record.id_registro);
+                                            }
+                                          }}
+                                        >
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
-                                                <svg width="24" height="24" viewBox="0 0 24 24" fill="#94A3B8" xmlns="http://www.w3.org/2000/svg" style={{flexShrink: 0}}>
-                                                    <path d="M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z"/>
-                                                </svg>
+                                                {isPdf ? (
+                                                  <div style={{
+                                                    width: '32px',
+                                                    height: '32px',
+                                                    borderRadius: '6px',
+                                                    backgroundColor: '#FEE2E2',
+                                                    color: '#DC2626',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    fontSize: '11px',
+                                                    fontWeight: '800',
+                                                    flexShrink: 0,
+                                                    letterSpacing: '-0.5px',
+                                                    border: '1px solid #FECACA'
+                                                  }}>
+                                                    PDF
+                                                  </div>
+                                                ) : isImage ? (
+                                                  <div style={{
+                                                    width: '32px',
+                                                    height: '32px',
+                                                    borderRadius: '6px',
+                                                    backgroundColor: '#E0F2FE',
+                                                    color: '#0284C7',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    flexShrink: 0,
+                                                    border: '1px solid #BAE6FD'
+                                                  }}>
+                                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                                                      <circle cx="8.5" cy="8.5" r="1.5"/>
+                                                      <polyline points="21 15 16 10 5 21"/>
+                                                    </svg>
+                                                  </div>
+                                                ) : (
+                                                  <div style={{
+                                                    width: '32px',
+                                                    height: '32px',
+                                                    borderRadius: '6px',
+                                                    backgroundColor: '#F1F5F9',
+                                                    color: '#64748B',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    flexShrink: 0,
+                                                    border: '1px solid #CBD5E1'
+                                                  }}>
+                                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                                                      <path d="M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z"/>
+                                                    </svg>
+                                                  </div>
+                                                )}
                                                 <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
                                                     <span style={{ fontWeight: '600', color: '#334155', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{primaryLabel}</span>
-                                                    <span style={{ fontSize: '12px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{rec.nombre_actividad || "Registro"}</span>
+                                                    <span style={{ fontSize: '12px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fileItem.fileName}</span>
                                                 </div>
                                             </div>
-                                            <div style={{ position: 'relative' }}>
-                                                <button onClick={(e) => { e.stopPropagation(); setActiveMenuId(activeMenuId === rec.id_registro ? null : rec.id_registro); }} style={{ background: 'none', border: 'none', padding: '8px', cursor: 'pointer', color: '#64748B', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                            <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                                                <button onClick={(e) => { e.stopPropagation(); setActiveMenuId(activeMenuId === fileItem.id ? null : fileItem.id); }} style={{ background: 'none', border: 'none', padding: '8px', cursor: 'pointer', color: '#64748B', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                                     <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 8C13.1 8 14 7.1 14 6C14 4.9 13.1 4 12 4C10.9 4 10 4.9 10 6C10 7.1 10.9 8 12 8ZM12 10C10.9 10 10 10.9 10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10ZM12 16C10.9 16 10 16.9 10 18C10 19.1 10.9 20 12 20C13.1 20 14 19.1 14 18C14 16.9 13.1 16 12 16Z"/></svg>
                                                 </button>
-                                                {activeMenuId === rec.id_registro && (
+                                                {activeMenuId === fileItem.id && (
                                                     <>
                                                         <div onClick={(e) => { e.stopPropagation(); setActiveMenuId(null); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 10 }}></div>
-                                                        <div style={{ position: 'absolute', right: 0, top: '100%', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)', zIndex: 20, minWidth: '150px', overflow: 'hidden' }}>
+                                                        <div style={{ position: 'absolute', right: 0, top: '100%', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)', zIndex: 20, minWidth: '180px', overflow: 'hidden' }}>
                                                             <button 
-                                                                onClick={(e) => { e.stopPropagation(); handleDownloadRecord(rec); setActiveMenuId(null); }} 
+                                                                onClick={(e) => { e.stopPropagation(); handleDownloadSingleFile(fileItem.fileUrl, fileItem.fileName); setActiveMenuId(null); }} 
                                                                 style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', borderBottom: '1px solid #F1F5F9', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
                                                             >
-                                                                Descargar
+                                                                Descargar archivo
                                                             </button>
+                                                            {fileItem.fileUrl && (
+                                                              <button 
+                                                                  onClick={(e) => { e.stopPropagation(); window.open(fileItem.fileUrl, '_blank'); setActiveMenuId(null); }} 
+                                                                  style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', borderBottom: '1px solid #F1F5F9', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
+                                                              >
+                                                                  Abrir / Ver archivo
+                                                              </button>
+                                                            )}
+                                                            {(fileItem.record.imagenes && fileItem.record.imagenes.length > 1) && (
+                                                              <button 
+                                                                  onClick={(e) => { e.stopPropagation(); handleDownloadRecord(fileItem.record); setActiveMenuId(null); }} 
+                                                                  style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', borderBottom: '1px solid #F1F5F9', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
+                                                              >
+                                                                  Descargar registro (ZIP)
+                                                              </button>
+                                                            )}
                                                             <button 
-                                                                onClick={(e) => { e.stopPropagation(); onSelectRecord(rec.id_registro); setActiveMenuId(null); }} 
+                                                                onClick={(e) => { e.stopPropagation(); onSelectRecord(fileItem.record.id_registro); setActiveMenuId(null); }} 
                                                                 style={{ width: '100%', padding: '12px 16px', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', fontSize: '14px', color: '#334155' }}
                                                             >
                                                                 Ver detalles
@@ -695,7 +943,7 @@ export const UserGalleryScreen = ({
                           </div>
                         )}
 
-                        {!currentFolderLevel && filteredRecords.length > 0 && (
+                        {!currentFolderLevel && filteredFiles.length > 0 && (
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #E2E8F0', flexWrap: 'wrap', gap: '12px' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <label style={{ fontSize: '12px', color: '#64748B', fontWeight: '600' }}>Mostrar:</label>
@@ -703,7 +951,7 @@ export const UserGalleryScreen = ({
                                         <option value={20}>20</option>
                                         <option value={50}>50</option>
                                         <option value={100}>100</option>
-                                        <option value={filteredRecords.length}>Todos</option>
+                                        <option value={filteredFiles.length}>Todos</option>
                                     </select>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>

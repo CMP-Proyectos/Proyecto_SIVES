@@ -32,23 +32,17 @@ type CatalogHierarchyInput = {
   requireSubstationSelection?: boolean;
 };
 
-export const normalizeText = (value: string) => value.trim().toLowerCase();
-
-export const normalizeOptionalText = (value: string | null | undefined) => {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-};
+import {
+  normalizeText,
+  normalizeOptionalText,
+  sortByLabel,
+} from "../../utils/text";
 
 export const normalizeStructureName = (name: string | null | undefined) => {
   return name?.trim() || "";
 };
 
-export const sortByLabel = (left: string | null | undefined, right: string | null | undefined) => {
-  const safeLeft = left || "";
-  const safeRight = right || "";
-  
-  return safeLeft.localeCompare(safeRight, "es", { sensitivity: "base" });
-};
+export { normalizeText, normalizeOptionalText, sortByLabel };
 
 export const uniqueStrings = (values: (string | null | undefined)[]) =>
   Array.from(new Set(values.filter((value): value is string => Boolean(value)))).sort(sortByLabel);
