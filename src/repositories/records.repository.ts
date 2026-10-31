@@ -94,16 +94,36 @@ export async function updateRecordImageRelations(
   recordId: number,
   image: UploadedRecordImage
 ): Promise<void> {
-  await supabase
+  const { data: existingPrimary } = await supabase
     .from("Registro_Imagenes")
-    .update({
+    .select("ID_RegistroImagenes")
+    .eq("ID_Registro", recordId)
+    .or("Es_Principal.eq.true,Orden.eq.1")
+    .limit(1);
+
+  if (existingPrimary && existingPrimary.length > 0) {
+    await supabase
+      .from("Registro_Imagenes")
+      .update({
+        URL_Archivo: image.publicUrl,
+        Ruta_Archivo: image.path,
+        Nombre_Archivo: image.fileName,
+        Bucket: image.bucket,
+        Es_Principal: true,
+        Orden: 1,
+      })
+      .eq("ID_RegistroImagenes", existingPrimary[0].ID_RegistroImagenes);
+  } else {
+    await supabase.from("Registro_Imagenes").insert({
+      ID_Registro: recordId,
       URL_Archivo: image.publicUrl,
       Ruta_Archivo: image.path,
       Nombre_Archivo: image.fileName,
       Bucket: image.bucket,
-    })
-    .eq("ID_Registro", recordId)
-    .eq("Es_Principal", true);
+      Es_Principal: true,
+      Orden: 1,
+    });
+  }
 }
 
 export async function uploadReplacementRecordImage(params: {
@@ -111,16 +131,20 @@ export async function uploadReplacementRecordImage(params: {
   currentImagePath?: string | null;
   replacementFile: File;
   masterBucket: string;
+  fileName?: string;
 }): Promise<UploadedRecordImage> {
   const bucketToUse = params.bucket || params.masterBucket;
   const folder = params.currentImagePath?.includes("/")
     ? params.currentImagePath.split("/").slice(0, -1).join("/")
     : "general";
-  const fileName = `edit_${Date.now()}.jpg`;
+  const fileExt = params.replacementFile.name.split(".").pop() || "jpg";
+  const fileName = params.fileName || `edit_${Date.now()}.${fileExt}`;
 
   const { data, error } = await supabase.storage
     .from(bucketToUse)
-    .upload(`${folder}/${fileName}`, params.replacementFile);
+    .upload(`${folder}/${fileName}`, params.replacementFile, {
+      upsert: true,
+    });
 
   if (error) throw error;
 
@@ -207,12 +231,13 @@ export async function updateRecordWithOptionalImage(
   const updates: RecordUpdatePayload = { Comentario: params.comment, Ohms: params.ohms };
   const coordenadas: UpdateCoordenadas = { Latitud: params.latitud, Longitud: params.longitud};
 
-  if (params.replacementFile && params.bucket) {
+  if (params.replacementFile) {
     const uploadedImage = await uploadReplacementRecordImage({
-      bucket: params.bucket,
+      bucket: params.bucket || params.masterBucket,
       currentImagePath: params.currentImagePath,
       replacementFile: params.replacementFile,
       masterBucket: params.masterBucket,
+      fileName: params.replacementFileName,
     });
 
     updates.URL_Archivo = uploadedImage.publicUrl;
@@ -245,20 +270,129 @@ export async function getMaxImageOrder(recordId: number): Promise<number> {
 export async function fetchSecondaryImages(recordId: number): Promise<SecondaryImageInfo[]> {
   const { data, error } = await supabase
     .from("Registro_Imagenes")
-    .select("URL_Archivo, Ruta_Archivo, Orden")
+    .select("ID_RegistroImagenes, URL_Archivo, Ruta_Archivo, Orden, Es_Principal")
     .eq("ID_Registro", recordId)
-    .eq("Es_Principal", false)
     .order("Orden", { ascending: true });
 
   if (error) throw error;
 
-  return ((data || []) as { URL_Archivo: string; Ruta_Archivo: string; Orden: number }[]).map(
-    (row) => ({
+  return ((data || []) as { ID_RegistroImagenes?: number; URL_Archivo: string; Ruta_Archivo: string; Orden: number; Es_Principal?: boolean | null }[])
+    .filter((row) => row.Es_Principal !== true && (row.Orden ?? 1) > 1)
+    .map((row) => ({
+      id: row.ID_RegistroImagenes,
       url: row.URL_Archivo,
       path: row.Ruta_Archivo,
       orden: row.Orden,
+    }));
+}
+
+export async function deleteSecondaryImages(params: {
+  bucket: string;
+  images: SecondaryImageInfo[];
+  recordId?: number;
+}): Promise<void> {
+  if (!params.images || params.images.length === 0) return;
+
+  const paths = params.images.map((img) => img.path).filter((p): p is string => Boolean(p));
+  const ids = params.images.map((img) => img.id).filter((id): id is number => typeof id === "number");
+
+  if (paths.length > 0 && params.bucket) {
+    try {
+      await removeBucketFiles(params.bucket, paths);
+    } catch (error) {
+      logger.warn("[records.repository] Error eliminando imágenes secundarias de storage", {
+        bucket: params.bucket,
+        paths,
+        error,
+      });
+    }
+  }
+
+  if (ids.length > 0) {
+    // 1. Intentar primero con RPC si está creada en Supabase (evita bloqueos de RLS para supervisores/especialistas)
+    const { error: rpcError } = await supabase.rpc("eliminar_imagenes_secundarias", {
+      p_ids: ids,
+    });
+
+    if (rpcError) {
+      // 2. Si la RPC no existe o falla, ejecutar DELETE directo
+      let query = supabase
+        .from("Registro_Imagenes")
+        .delete()
+        .in("ID_RegistroImagenes", ids);
+
+      if (params.recordId) {
+        query = query.eq("ID_Registro", params.recordId);
+      }
+
+      const { data, error } = await query.select("ID_RegistroImagenes");
+
+      if (error) {
+        logger.error("[records.repository] Error al eliminar filas de Registro_Imagenes", { error });
+        throw error;
+      }
+
+      if (!data || data.length === 0) {
+        logger.warn(
+          "[records.repository] No se eliminaron registros en Registro_Imagenes (0 filas afectadas). Posible restricción de políticas RLS.",
+          { ids, recordId: params.recordId }
+        );
+      }
+    }
+  } else if (paths.length > 0 && params.recordId) {
+    // Fallback si no vinieron IDs pero sí paths y recordId
+    const { error } = await supabase
+      .from("Registro_Imagenes")
+      .delete()
+      .eq("ID_Registro", params.recordId)
+      .in("Ruta_Archivo", paths);
+
+    if (error) {
+      logger.warn("[records.repository] Error eliminando imágenes secundarias por ruta", { error });
+    }
+  }
+}
+
+export async function updateSingleSecondaryImage(params: {
+  id: number;
+  bucket: string;
+  oldPath?: string | null;
+  replacementFile: File;
+  masterBucket: string;
+  fileName: string;
+}): Promise<UploadedRecordImage> {
+  const uploaded = await uploadReplacementRecordImage({
+    bucket: params.bucket,
+    replacementFile: params.replacementFile,
+    masterBucket: params.masterBucket,
+    currentImagePath: params.oldPath,
+    fileName: params.fileName,
+  });
+
+  if (params.oldPath) {
+    try {
+      await supabase.storage.from(uploaded.bucket).remove([params.oldPath]);
+    } catch (error) {
+      logger.warn("[records.repository] Error eliminando archivo viejo de storage al reemplazar", {
+        oldPath: params.oldPath,
+        error,
+      });
+    }
+  }
+
+  const { error } = await supabase
+    .from("Registro_Imagenes")
+    .update({
+      URL_Archivo: uploaded.publicUrl,
+      Ruta_Archivo: uploaded.path,
+      Nombre_Archivo: uploaded.fileName,
+      Bucket: uploaded.bucket,
     })
-  );
+    .eq("ID_RegistroImagenes", params.id);
+
+  if (error) throw error;
+
+  return uploaded;
 }
 
 export async function uploadAndInsertAdditionalImages(params: {
@@ -268,18 +402,27 @@ export async function uploadAndInsertAdditionalImages(params: {
   currentImagePath?: string | null;
   masterBucket: string;
   startOrder: number;
+  fileBaseName?: string;
 }): Promise<void> {
   for (let i = 0; i < params.files.length; i++) {
+    const file = params.files[i];
+    const order = params.startOrder + i;
+    const fileExt = file.name.split(".").pop() || "jpg";
+    const fileName = params.fileBaseName
+      ? `${params.fileBaseName}_${order}.${fileExt}`
+      : `edit_${Date.now()}_${order}.${fileExt}`;
+
     const uploaded = await uploadReplacementRecordImage({
       bucket: params.bucket,
-      replacementFile: params.files[i],
+      replacementFile: file,
       masterBucket: params.masterBucket,
       currentImagePath: params.currentImagePath,
+      fileName,
     });
 
     const { error } = await supabase.from("Registro_Imagenes").insert({
       ID_Registro: params.recordId,
-      Orden: params.startOrder + i,
+      Orden: order,
       Nombre_Archivo: uploaded.fileName,
       URL_Archivo: uploaded.publicUrl,
       Ruta_Archivo: uploaded.path,

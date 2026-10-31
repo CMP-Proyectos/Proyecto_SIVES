@@ -607,9 +607,15 @@ export default function ReportFlowPage() {
           onFileSelect={flow.handleEditFileSelect}
           onClose={flow.closeEditModal}
           onSave={flow.saveRecordEdits}
+          isSaving={flow.isSaving}
           isMultiFile={flow.editIsMultiFile}
           additionalPreviewUrls={flow.editAdditionalPreviewUrls}
           existingSecondaryUrls={flow.editExistingSecondaryUrls}
+          existingSecondaryImages={flow.editExistingSecondaryImages}
+          secondaryReplacements={flow.editSecondaryReplacements}
+          onDeleteExistingSecondary={flow.handleDeleteExistingSecondary}
+          onReplaceExistingSecondary={flow.handleReplaceExistingSecondary}
+          onRevertExistingSecondary={flow.handleRevertExistingSecondary}
           onAdditionalFilesSelect={flow.handleEditAdditionalFiles}
           onRemoveAdditionalFile={flow.handleRemoveAdditionalFile}
           editDni={flow.editDni}

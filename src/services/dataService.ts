@@ -554,6 +554,7 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
             .from("Registro_Imagenes")
             .select("ID_Registro, Nombre_Archivo, URL_Archivo, Ruta_Archivo, Orden")
             .order("ID_Registro", { ascending: true })
+            .order("Orden", { ascending: true })
             .range(from, from + step - 1);
 
           if (imageError) throw imageError;
@@ -599,6 +600,7 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
             .from("Registro_Imagenes")
             .select("ID_Registro, Nombre_Archivo, URL_Archivo, Ruta_Archivo, Orden")
             .in("ID_Registro", chunk)
+            .order("ID_Registro", { ascending: true })
             .order("Orden", { ascending: true })
             .range(from, from + step - 1);
 
@@ -702,6 +704,21 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
 
     mergedImages.sort((a, b) => (a.orden || 1) - (b.orden || 1));
 
+    // Deduplicar imágenes por ruta o URL para evitar duplicados en la interfaz
+    const seenImageKeys = new Set<string>();
+    const deduplicatedImages: UserRecordImage[] = [];
+    for (const img of mergedImages) {
+      const key = (img.ruta && img.ruta.trim()) || (img.url && img.url.trim()) || "";
+      if (key) {
+        if (!seenImageKeys.has(key)) {
+          seenImageKeys.add(key);
+          deduplicatedImages.push(img);
+        }
+      } else {
+        deduplicatedImages.push(img);
+      }
+    }
+
     const mainRecordFileName = resolveFileName(
       record.Nombre_Archivo,
       record.Ruta_Archivo,
@@ -735,8 +752,8 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
       id_actividad: activity?.ID_Actividad ?? null,
       nombre_proyecto: project?.Proyecto_Nombre,
       nombre_frente: front?.Nombre_Frente,
-      total_imagenes: mergedImages.length,
-      imagenes: mergedImages,
+      total_imagenes: deduplicatedImages.length,
+      imagenes: deduplicatedImages,
       cantidad: checked?.Cantidad ?? 0,
       ohms: record.Ohms ?? null,
       supervisor: record.Supervisor,
@@ -751,6 +768,17 @@ export const fetchUserRecords = async (userId: string, isEspecialista: boolean|u
     userId,
     registrosCount: allRegistros.length,
     mappedCount: mappedRecords.length,
+    isPrivileged,
+    registroImagenesRows: Array.from(imagesByRecordId.values()).reduce((acc, imgs) => acc + imgs.length, 0),
+    registrosConImagenes: imagesByRecordId.size,
+    registrosConVariosArchivos: mappedRecords.filter((r) => r.imagenes.length > 1).length,
+    extensiones: mappedRecords.reduce<Record<string, number>>((acc, r) => {
+      r.imagenes.forEach((img) => {
+        const ext = img.nombre.split(".").pop()?.toLowerCase() || "sin_ext";
+        acc[ext] = (acc[ext] || 0) + 1;
+      });
+      return acc;
+    }, {}),
   });
 
   return mappedRecords;

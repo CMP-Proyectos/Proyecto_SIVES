@@ -125,6 +125,7 @@ export type UpdateRecordWithImageParams = {
   longitud: number | null;
   ohms: string;
   replacementFile?: File | null;
+  replacementFileName?: string;
   bucket?: string | null;
   currentImagePath?: string | null;
   masterBucket: string;
@@ -142,6 +143,7 @@ export type UpdateRecordWithMultipleImagesParams = UpdateRecordWithImageParams &
 };
 
 export type SecondaryImageInfo = {
+  id?: number;
   url: string;
   path: string;
   orden: number;

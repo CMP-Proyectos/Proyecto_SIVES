@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchUserRecords } from "../../services/dataService";
 import type { ConfirmModalState } from "../../features/reportFlow/types";
 import { logger } from "../../lib/logger";
 import {
   deleteRecordWithAssets,
+  deleteSecondaryImages,
   fetchSecondaryImages,
   getMaxImageOrder,
   updateDetallesPadron,
   updateRecordWithOptionalImage,
+  updateSingleSecondaryImage,
   uploadAndInsertAdditionalImages,
 } from "../../repositories/records.repository";
 import type { SecondaryImageInfo, UserRecord } from "../../types/records.types";
 import { isRegistroUsuarios } from "../../utils/activity";
 import { triggerBrowserDownload } from "../../utils/download";
+import { sanitizeName } from "../../utils/text";
 
 export function useRecordsFlow(
     sessionUserId: string | undefined,
@@ -41,10 +44,16 @@ export function useRecordsFlow(
   const [editAdditionalFiles, setEditAdditionalFiles] = useState<File[]>([]);
   const [editAdditionalPreviewUrls, setEditAdditionalPreviewUrls] = useState<string[]>([]);
   const [editExistingSecondaryImages, setEditExistingSecondaryImages] = useState<SecondaryImageInfo[]>([]);
+  const [editDeletedSecondaryImages, setEditDeletedSecondaryImages] = useState<SecondaryImageInfo[]>([]);
+  const [editSecondaryReplacements, setEditSecondaryReplacements] = useState<{
+    [id: number]: { file: File; previewUrl: string };
+  }>({});
   const [editIsMultiFile, setEditIsMultiFile] = useState(false);
   const [editDni, setEditDni] = useState("");
   const [editNombre, setEditNombre] = useState("");
   const [editTipoPredio, setEditTipoPredio] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const isSavingRef = useRef(false);
 
   useEffect(() => {
     setUserRecords([]);
@@ -102,12 +111,52 @@ export function useRecordsFlow(
     });
   };
 
+  const closeEditModal = useCallback(() => {
+    setIsPhotoModalOpen(false);
+    setEditEvidenceFile(null);
+    setEditAdditionalPreviewUrls((prev) => {
+      prev.forEach((url) => URL.revokeObjectURL(url));
+      return [];
+    });
+    setEditAdditionalFiles([]);
+    setEditExistingSecondaryImages([]);
+    setEditDeletedSecondaryImages([]);
+    setEditSecondaryReplacements((prev) => {
+      Object.values(prev).forEach((r) => URL.revokeObjectURL(r.previewUrl));
+      return {};
+    });
+  }, []);
+
   const saveRecordEdits = async () => {
+    if (isSavingRef.current) return;
     const item = userRecords.find((record) => record.id_registro === selectedRecordId);
     if (!item) return;
 
+    isSavingRef.current = true;
+    setIsSaving(true);
     setIsLoading(true);
+
     try {
+      const timestamp = Date.now();
+      const isRegistro = isRegistroUsuarios({
+        Nombre_Actividad: item.nombre_actividad,
+        Grupo: item.nombre_grupo,
+      });
+      // 1. Usar el DNI recién editado si existe, o el existente del registro
+      const dniToUse = editDni.trim() || item.DNI?.trim() || "";
+      const dniTag = isRegistro && dniToUse ? `_${dniToUse}` : "";
+      const localityTag = sanitizeName(item.nombre_localidad || "Sin_Localidad").substring(0, 30);
+      const fileBaseName = `${localityTag}${dniTag}_${timestamp}`;
+
+      let replacementFileName: string | undefined = undefined;
+      if (editEvidenceFile) {
+        // 2. La foto principal reemplazada adopta la nomenclatura tradicional (_1.ext)
+        const fileExt = editEvidenceFile.name.split(".").pop() || "jpg";
+        replacementFileName = `${fileBaseName}_1.${fileExt}`;
+      }
+
+      const targetBucket = item.bucket || MASTER_BUCKET;
+
       await updateRecordWithOptionalImage({
         recordId: item.id_registro,
         checkedActivityId: item.id_verificada,
@@ -116,20 +165,54 @@ export function useRecordsFlow(
         longitud: editLongitud,
         ohms: editEspecificacion,
         replacementFile: editEvidenceFile,
-        bucket: item.bucket,
+        replacementFileName,
+        bucket: targetBucket,
         currentImagePath: item.ruta_archivo,
         masterBucket: MASTER_BUCKET,
       });
 
-      if (editAdditionalFiles.length > 0 && item.bucket) {
-        const maxOrder = await getMaxImageOrder(item.id_registro);
+      // 3. Eliminar imágenes secundarias marcadas para eliminación
+      if (editDeletedSecondaryImages.length > 0) {
+        await deleteSecondaryImages({
+          bucket: targetBucket,
+          images: editDeletedSecondaryImages,
+          recordId: item.id_registro,
+        });
+      }
+
+      // 4. Procesar reemplazo de imágenes secundarias existentes
+      const replacementEntries = Object.entries(editSecondaryReplacements);
+      for (const [idStr, replacement] of replacementEntries) {
+        const id = Number(idStr);
+        const existingImg = editExistingSecondaryImages.find((img) => img.id === id);
+        if (existingImg) {
+          const fileExt = replacement.file.name.split(".").pop() || "jpg";
+          const secFileName = `${fileBaseName}_${existingImg.orden}.${fileExt}`;
+          await updateSingleSecondaryImage({
+            id,
+            bucket: targetBucket,
+            oldPath: existingImg.path,
+            replacementFile: replacement.file,
+            masterBucket: MASTER_BUCKET,
+            fileName: secFileName,
+          });
+        }
+      }
+
+      // 5. Subir nuevos archivos adicionales
+      if (editAdditionalFiles.length > 0) {
+        const remainingOrders = editExistingSecondaryImages.map((img) => img.orden);
+        const maxRemainingOrder = remainingOrders.length > 0 ? Math.max(...remainingOrders) : 1;
+        const maxDbOrder = await getMaxImageOrder(item.id_registro);
+        const startOrder = Math.max(maxRemainingOrder, maxDbOrder, 1) + 1;
         await uploadAndInsertAdditionalImages({
           recordId: item.id_registro,
           files: editAdditionalFiles,
-          bucket: item.bucket,
+          bucket: targetBucket,
           currentImagePath: item.ruta_archivo,
           masterBucket: MASTER_BUCKET,
-          startOrder: maxOrder + 1,
+          startOrder,
+          fileBaseName,
         });
       }
 
@@ -148,9 +231,17 @@ export function useRecordsFlow(
       showToast("Actualizado", "success");
       setIsPhotoModalOpen(false);
       setEditEvidenceFile(null);
+      setEditAdditionalPreviewUrls((prev) => {
+        prev.forEach((url) => URL.revokeObjectURL(url));
+        return [];
+      });
       setEditAdditionalFiles([]);
-      setEditAdditionalPreviewUrls([]);
       setEditExistingSecondaryImages([]);
+      setEditDeletedSecondaryImages([]);
+      setEditSecondaryReplacements((prev) => {
+        Object.values(prev).forEach((r) => URL.revokeObjectURL(r.previewUrl));
+        return {};
+      });
       await loadUserRecords();
     } catch (error) {
       logger.error("[useRecordsFlow] Error actualizando registro", error, {
@@ -160,6 +251,8 @@ export function useRecordsFlow(
       });
       showToast("Error al actualizar", "error");
     } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
       setIsLoading(false);
     }
   };
@@ -180,6 +273,11 @@ export function useRecordsFlow(
       setEditAdditionalFiles([]);
       setEditAdditionalPreviewUrls([]);
       setEditExistingSecondaryImages([]);
+      setEditDeletedSecondaryImages([]);
+      setEditSecondaryReplacements((prev) => {
+        Object.values(prev).forEach((r) => URL.revokeObjectURL(r.previewUrl));
+        return {};
+      });
 
       const isMulti = isRegistroUsuarios({
         Nombre_Actividad: record.nombre_actividad,
@@ -284,26 +382,84 @@ export function useRecordsFlow(
     editTipoPredio,
     setEditTipoPredio,
     editAdditionalPreviewUrls,
+    editExistingSecondaryImages,
+    editSecondaryReplacements,
     editExistingSecondaryUrls: editExistingSecondaryImages.map((img) => img.url),
+    isSaving,
+    closeEditModal,
+    handleDeleteExistingSecondary: (id: number) => {
+      const imgToDelete = editExistingSecondaryImages.find((img) => img.id === id);
+      if (!imgToDelete) return;
+
+      setEditSecondaryReplacements((prev) => {
+        if (prev[id]) {
+          URL.revokeObjectURL(prev[id].previewUrl);
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        }
+        return prev;
+      });
+
+      setEditDeletedSecondaryImages((prev) => [...prev, imgToDelete]);
+      setEditExistingSecondaryImages((prev) => prev.filter((img) => img.id !== id));
+    },
+    handleReplaceExistingSecondary: (id: number, file: File) => {
+      const previewUrl = URL.createObjectURL(file);
+      setEditSecondaryReplacements((prev) => {
+        if (prev[id]) {
+          URL.revokeObjectURL(prev[id].previewUrl);
+        }
+        return { ...prev, [id]: { file, previewUrl } };
+      });
+    },
+    handleRevertExistingSecondary: (id: number) => {
+      setEditSecondaryReplacements((prev) => {
+        if (prev[id]) {
+          URL.revokeObjectURL(prev[id].previewUrl);
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        }
+        return prev;
+      });
+    },
     handleEditFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => {
       if (e.target.files?.[0]) {
         setEditEvidenceFile(e.target.files[0]);
         setEditPreviewUrl(URL.createObjectURL(e.target.files[0]));
       }
+      e.target.value = "";
     },
     handleEditAdditionalFiles: (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
-      if (!files || files.length === 0) return;
+      if (!files || files.length === 0) {
+        e.target.value = "";
+        return;
+      }
 
       const currentTotal = editExistingSecondaryImages.length + editAdditionalFiles.length;
       const maxNew = 3 - currentTotal; // max 3 secundarias (4 total contando la principal)
-      if (maxNew <= 0) return;
+      if (maxNew <= 0) {
+        e.target.value = "";
+        return;
+      }
 
-      const newFiles = Array.from(files).slice(0, maxNew);
-      const newUrls = newFiles.map((f) => URL.createObjectURL(f));
+      const rawFiles = Array.from(files).slice(0, maxNew);
+      // Evitar archivos duplicados comparando nombre y tamaño
+      const uniqueNewFiles = rawFiles.filter(
+        (f) =>
+          !editAdditionalFiles.some(
+            (existing) => existing.name === f.name && existing.size === f.size
+          )
+      );
 
-      setEditAdditionalFiles((prev) => [...prev, ...newFiles]);
-      setEditAdditionalPreviewUrls((prev) => [...prev, ...newUrls]);
+      if (uniqueNewFiles.length > 0) {
+        const newUrls = uniqueNewFiles.map((f) => URL.createObjectURL(f));
+        setEditAdditionalFiles((prev) => [...prev, ...uniqueNewFiles]);
+        setEditAdditionalPreviewUrls((prev) => [...prev, ...newUrls]);
+      }
+      e.target.value = "";
     },
     handleRemoveAdditionalFile: (index: number) => {
       setEditAdditionalPreviewUrls((prev) => {

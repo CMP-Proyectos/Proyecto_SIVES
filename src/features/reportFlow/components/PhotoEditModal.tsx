@@ -19,9 +19,22 @@ interface Props {
   onFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onClose: () => void;
   onSave: () => void;
+  isSaving?: boolean;
   isMultiFile?: boolean;
   additionalPreviewUrls?: string[];
   existingSecondaryUrls?: string[];
+  existingSecondaryImages?: {
+    id?: number;
+    url: string;
+    path: string;
+    orden: number;
+  }[];
+  secondaryReplacements?: {
+    [id: number]: { file: File; previewUrl: string };
+  };
+  onDeleteExistingSecondary?: (id: number) => void;
+  onReplaceExistingSecondary?: (id: number, file: File) => void;
+  onRevertExistingSecondary?: (id: number) => void;
   onAdditionalFilesSelect?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRemoveAdditionalFile?: (index: number) => void;
   editDni?: string;
@@ -48,9 +61,15 @@ export const PhotoEditModal = ({
   onFileSelect,
   onClose,
   onSave,
+  isSaving = false,
   isMultiFile = false,
   additionalPreviewUrls = [],
   existingSecondaryUrls = [],
+  existingSecondaryImages = [],
+  secondaryReplacements = {},
+  onDeleteExistingSecondary,
+  onReplaceExistingSecondary,
+  onRevertExistingSecondary,
   onAdditionalFilesSelect,
   onRemoveAdditionalFile,
   editDni,
@@ -62,6 +81,23 @@ export const PhotoEditModal = ({
 }: Props) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const additionalFileInputRef = useRef<HTMLInputElement>(null);
+  const replaceSecondaryFileInputRef = useRef<HTMLInputElement>(null);
+  const [replacingSecondaryId, setReplacingSecondaryId] = React.useState<number | null>(null);
+
+  const handleTriggerReplaceSecondary = (id?: number) => {
+    if (id === undefined) return;
+    setReplacingSecondaryId(id);
+    replaceSecondaryFileInputRef.current?.click();
+  };
+
+  const handleSecondaryFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && replacingSecondaryId !== null) {
+      onReplaceExistingSecondary?.(replacingSecondaryId, file);
+    }
+    setReplacingSecondaryId(null);
+    e.target.value = "";
+  };
 
   const isPatActivity = isCuadroTexto({ Nombre_Actividad: Actividad, Grupo });
   const isEncuestaActivity = isEncuesta({ Nombre_Actividad: Actividad, Grupo });
@@ -97,7 +133,14 @@ export const PhotoEditModal = ({
 
         <button
           onClick={() => fileInputRef.current?.click()}
-          style={{ ...styles.btnSecondary, width: '100%', marginBottom: '16px' }}
+          disabled={isSaving}
+          style={{
+            ...styles.btnSecondary,
+            width: '100%',
+            marginBottom: '16px',
+            opacity: isSaving ? 0.6 : 1,
+            cursor: isSaving ? 'not-allowed' : 'pointer',
+          }}
         >
           Cambiar Archivo / Foto
         </button>
@@ -123,11 +166,141 @@ export const PhotoEditModal = ({
                 Archivos Adicionales
               </label>
               <span style={{ fontSize: '11px', color: '#64748B', fontWeight: '600' }}>
-                {existingSecondaryUrls.length + additionalPreviewUrls.length + 1} de 4 archivos
+                {(existingSecondaryImages.length > 0 ? existingSecondaryImages.length : existingSecondaryUrls.length) + additionalPreviewUrls.length + 1} de 4 archivos
               </span>
             </div>
 
-            {existingSecondaryUrls.length > 0 && (
+            {existingSecondaryImages.length > 0 ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '10px' }}>
+                {existingSecondaryImages.map((img, idx) => {
+                  const replacement = img.id ? secondaryReplacements?.[img.id] : undefined;
+                  const isReplaced = Boolean(replacement);
+                  const displayUrl = replacement ? replacement.previewUrl : img.url;
+
+                  return (
+                    <div 
+                      key={`existing-${img.id || idx}`} 
+                      style={{ 
+                        position: 'relative', 
+                        borderRadius: '4px', 
+                        overflow: 'hidden', 
+                        border: isReplaced ? '2px solid #3B82F6' : '1px solid #CBD5E1',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    >
+                      <img
+                        src={displayUrl}
+                        alt={`Secundaria ${idx + 1}`}
+                        style={{
+                          width: '100%',
+                          height: '84px',
+                          objectFit: 'cover',
+                          display: 'block',
+                        }}
+                      />
+
+                      {/* Botón eliminar imagen existente */}
+                      {img.id !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExistingSecondary?.(img.id!)}
+                          disabled={isSaving}
+                          title="Eliminar archivo adicional"
+                          style={{
+                            position: 'absolute',
+                            top: '4px',
+                            right: '4px',
+                            width: '22px',
+                            height: '22px',
+                            borderRadius: '50%',
+                            backgroundColor: '#EF4444',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            cursor: isSaving ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '13px',
+                            fontWeight: '700',
+                            lineHeight: 1,
+                            padding: 0,
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+
+                      {/* Barra inferior con estado y acción de cambiar / revertir */}
+                      <div style={{
+                        position: 'absolute',
+                        bottom: '4px',
+                        left: '4px',
+                        right: '4px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '4px',
+                      }}>
+                        <span style={{
+                          backgroundColor: isReplaced ? 'rgba(59, 130, 246, 0.9)' : 'rgba(15, 23, 42, 0.75)',
+                          color: '#FFFFFF',
+                          fontSize: '9px',
+                          fontWeight: '700',
+                          padding: '2px 5px',
+                          borderRadius: '3px',
+                        }}>
+                          {isReplaced ? 'Editado' : 'Existente'}
+                        </span>
+
+                        <div style={{ display: 'flex', gap: '3px' }}>
+                          {isReplaced && img.id !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => onRevertExistingSecondary?.(img.id!)}
+                              disabled={isSaving}
+                              title="Revertir a original"
+                              style={{
+                                backgroundColor: 'rgba(239, 68, 68, 0.85)',
+                                color: '#FFFFFF',
+                                fontSize: '9px',
+                                fontWeight: '700',
+                                padding: '2px 5px',
+                                borderRadius: '3px',
+                                border: 'none',
+                                cursor: isSaving ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              Revertir
+                            </button>
+                          )}
+                          {img.id !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerReplaceSecondary(img.id)}
+                              disabled={isSaving}
+                              title="Cambiar este archivo"
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.85)',
+                                color: '#FFFFFF',
+                                fontSize: '9px',
+                                fontWeight: '700',
+                                padding: '2px 5px',
+                                borderRadius: '3px',
+                                border: 'none',
+                                cursor: isSaving ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              Cambiar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : existingSecondaryUrls.length > 0 ? (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '10px' }}>
                 {existingSecondaryUrls.map((url, idx) => (
                   <div key={`existing-${idx}`} style={{ position: 'relative' }}>
@@ -158,7 +331,7 @@ export const PhotoEditModal = ({
                   </div>
                 ))}
               </div>
-            )}
+            ) : null}
 
             {additionalPreviewUrls.length > 0 && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '10px' }}>
@@ -217,15 +390,18 @@ export const PhotoEditModal = ({
               </div>
             )}
 
-            {(existingSecondaryUrls.length + additionalPreviewUrls.length) < 3 && (
+            {((existingSecondaryImages.length > 0 ? existingSecondaryImages.length : existingSecondaryUrls.length) + additionalPreviewUrls.length) < 3 && (
               <button
                 onClick={() => additionalFileInputRef.current?.click()}
+                disabled={isSaving}
                 style={{
                   ...styles.btnSecondary,
                   width: '100%',
                   margin: 0,
                   fontSize: '12px',
                   height: '36px',
+                  opacity: isSaving ? 0.6 : 1,
+                  cursor: isSaving ? 'not-allowed' : 'pointer',
                 }}
               >
                 + Agregar Archivo
@@ -237,6 +413,14 @@ export const PhotoEditModal = ({
               type="file"
               multiple
               onChange={onAdditionalFilesSelect}
+              style={{ display: 'none' }}
+              accept="*/*"
+            />
+
+            <input
+              ref={replaceSecondaryFileInputRef}
+              type="file"
+              onChange={handleSecondaryFileChange}
               style={{ display: 'none' }}
               accept="*/*"
             />
@@ -332,11 +516,31 @@ export const PhotoEditModal = ({
           />
 
         <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
-          <button onClick={onClose} style={{ ...styles.btnSecondary, width: '50%' }}>
+          <button 
+            onClick={onClose} 
+            disabled={isSaving}
+            style={{ 
+              ...styles.btnSecondary, 
+              width: '50%',
+              opacity: isSaving ? 0.6 : 1,
+              cursor: isSaving ? 'not-allowed' : 'pointer',
+            }}
+          >
             Cancelar
           </button>
-          <button onClick={onSave} style={{ ...styles.btnPrimary, width: '50%', marginTop: 0 }}>
-            Guardar
+          <button 
+            onClick={onSave} 
+            disabled={isSaving}
+            style={{ 
+              ...styles.btnPrimary, 
+              width: '50%', 
+              marginTop: 0,
+              opacity: isSaving ? 0.7 : 1,
+              cursor: isSaving ? 'not-allowed' : 'pointer',
+              backgroundColor: isSaving ? '#64748B' : styles.btnPrimary.backgroundColor,
+            }}
+          >
+            {isSaving ? 'Guardando...' : 'Guardar'}
           </button>
         </div>
       </div>

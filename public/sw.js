@@ -1,4 +1,4 @@
-const CACHE_VERSION = "reportflow-v6";
+const CACHE_VERSION = "reportflow-v7";
 const APP_SHELL_CACHE = `${CACHE_VERSION}-app-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const OFFLINE_HTML_URL = "/index.html";
@@ -120,6 +120,8 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (
+    url.hostname === "localhost" ||
+    url.hostname === "127.0.0.1" ||
     url.hostname.includes("supabase.co") ||
     url.hostname.includes("googleapis.com") ||
     url.hostname.includes("gstatic.com")
