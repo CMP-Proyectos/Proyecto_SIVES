@@ -48,6 +48,20 @@ export const UserGalleryScreen = ({
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [isDownloadingFolder, setIsDownloadingFolder] = useState(false);
     const [selectedDetailFileIndex, setSelectedDetailFileIndex] = useState(0);
+    const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
+        if (typeof window !== 'undefined' && window.localStorage) {
+            const saved = window.localStorage.getItem('gallery_view_mode');
+            if (saved === 'list' || saved === 'grid') return saved;
+        }
+        return 'list';
+    });
+
+    const handleViewModeChange = (mode: 'list' | 'grid') => {
+        setViewMode(mode);
+        if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem('gallery_view_mode', mode);
+        }
+    };
 
   useEffect(() => {
     setSelectedDetailFileIndex(0);
@@ -810,11 +824,437 @@ export const UserGalleryScreen = ({
 
                         {!currentFolderLevel && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
-                                <span style={{fontSize:'12px', color:'#64748B', fontWeight:'600'}}>{filteredFiles.length} ARCHIVOS</span>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                                <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '700', letterSpacing: '0.5px' }}>
+                                    {filteredFiles.length} ARCHIVOS
+                                </span>
+                                <div style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    backgroundColor: '#F1F5F9',
+                                    borderRadius: '8px',
+                                    padding: '3px',
+                                    border: '1px solid #CBD5E1',
+                                    gap: '2px',
+                                }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleViewModeChange('list')}
+                                        title="Vista Lista (Drive)"
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '6px 12px',
+                                            borderRadius: '6px',
+                                            border: 'none',
+                                            backgroundColor: viewMode === 'list' ? '#FFFFFF' : 'transparent',
+                                            color: viewMode === 'list' ? '#004080' : '#64748B',
+                                            boxShadow: viewMode === 'list' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+                                            cursor: 'pointer',
+                                            fontSize: '12px',
+                                            fontWeight: viewMode === 'list' ? '700' : '500',
+                                            transition: 'all 0.15s ease',
+                                        }}
+                                    >
+                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <line x1="8" y1="6" x2="21" y2="6"/>
+                                            <line x1="8" y1="12" x2="21" y2="12"/>
+                                            <line x1="8" y1="18" x2="21" y2="18"/>
+                                            <line x1="3" y1="6" x2="3.01" y2="6"/>
+                                            <line x1="3" y1="12" x2="3.01" y2="12"/>
+                                            <line x1="3" y1="18" x2="3.01" y2="18"/>
+                                        </svg>
+                                        <span>Lista</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleViewModeChange('grid')}
+                                        title="Vista Previsualización (Cuadrícula)"
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '6px 12px',
+                                            borderRadius: '6px',
+                                            border: 'none',
+                                            backgroundColor: viewMode === 'grid' ? '#FFFFFF' : 'transparent',
+                                            color: viewMode === 'grid' ? '#004080' : '#64748B',
+                                            boxShadow: viewMode === 'grid' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+                                            cursor: 'pointer',
+                                            fontSize: '12px',
+                                            fontWeight: viewMode === 'grid' ? '700' : '500',
+                                            transition: 'all 0.15s ease',
+                                        }}
+                                    >
+                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <rect x="3" y="3" width="7" height="7"/>
+                                            <rect x="14" y="3" width="7" height="7"/>
+                                            <rect x="14" y="14" width="7" height="7"/>
+                                            <rect x="3" y="14" width="7" height="7"/>
+                                        </svg>
+                                        <span>Previsualización</span>
+                                    </button>
+                                </div>
                             </div>
                             {filteredFiles.length === 0 ? (
                                 <div style={{padding:'40px', textAlign:'center', color:'#64748B', fontStyle:'italic'}}>No se han encontrado archivos.</div>
+                            ) : viewMode === 'grid' ? (
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                                    gap: '14px',
+                                    marginBottom: '12px',
+                                }}>
+                                    {paginatedFiles.map(fileItem => {
+                                        const primaryLabel = getPrimaryRecordLabel(fileItem.record);
+                                        const isPdf = fileItem.extension === 'pdf';
+                                        const isImage = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(fileItem.extension);
+
+                                        return (
+                                            <div
+                                                key={fileItem.id}
+                                                onClick={() => {
+                                                    const fileIdx = fileItem.record.imagenes?.findIndex(img => img.url === fileItem.fileUrl) ?? -1;
+                                                    setSelectedDetailFileIndex(fileIdx >= 0 ? fileIdx : (fileItem.orden > 0 ? fileItem.orden - 1 : 0));
+                                                    onSelectRecord(fileItem.record.id_registro);
+                                                }}
+                                                style={{
+                                                    backgroundColor: '#FFFFFF',
+                                                    border: '1px solid #E2E8F0',
+                                                    borderRadius: '12px',
+                                                    overflow: 'hidden',
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    cursor: 'pointer',
+                                                    transition: 'all 0.18s ease',
+                                                    boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                                                    position: 'relative',
+                                                }}
+                                                onMouseEnter={(e) => {
+                                                    e.currentTarget.style.transform = 'translateY(-2px)';
+                                                    e.currentTarget.style.boxShadow = '0 8px 16px -4px rgba(0,0,0,0.1)';
+                                                    e.currentTarget.style.borderColor = '#93C5FD';
+                                                }}
+                                                onMouseLeave={(e) => {
+                                                    e.currentTarget.style.transform = 'none';
+                                                    e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.05)';
+                                                    e.currentTarget.style.borderColor = '#E2E8F0';
+                                                }}
+                                            >
+                                                {/* Miniatura */}
+                                                {isImage && fileItem.fileUrl ? (
+                                                    <div style={{
+                                                        width: '100%',
+                                                        height: '140px',
+                                                        backgroundColor: '#F1F5F9',
+                                                        position: 'relative',
+                                                        overflow: 'hidden',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                    }}>
+                                                        <img
+                                                            src={fileItem.fileUrl}
+                                                            alt={fileItem.fileName}
+                                                            loading="lazy"
+                                                            style={{
+                                                                width: '100%',
+                                                                height: '140px',
+                                                                objectFit: 'cover',
+                                                                display: 'block',
+                                                            }}
+                                                        />
+                                                        <span style={{
+                                                            position: 'absolute',
+                                                            bottom: '6px',
+                                                            right: '6px',
+                                                            backgroundColor: 'rgba(15, 23, 42, 0.75)',
+                                                            color: '#FFFFFF',
+                                                            fontSize: '10px',
+                                                            fontWeight: '700',
+                                                            padding: '2px 6px',
+                                                            borderRadius: '4px',
+                                                            textTransform: 'uppercase',
+                                                            backdropFilter: 'blur(2px)',
+                                                        }}>
+                                                            {fileItem.extension || 'IMG'}
+                                                        </span>
+                                                    </div>
+                                                ) : isPdf ? (
+                                                    <div style={{
+                                                        width: '100%',
+                                                        height: '140px',
+                                                        backgroundColor: '#FEF2F2',
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        gap: '8px',
+                                                        borderBottom: '1px solid #FEE2E2',
+                                                    }}>
+                                                        <div style={{
+                                                            width: '46px',
+                                                            height: '46px',
+                                                            borderRadius: '10px',
+                                                            backgroundColor: '#DC2626',
+                                                            color: '#FFFFFF',
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            fontSize: '14px',
+                                                            fontWeight: '800',
+                                                            boxShadow: '0 4px 6px -1px rgba(220, 38, 38, 0.25)',
+                                                        }}>
+                                                            PDF
+                                                        </div>
+                                                        <span style={{ fontSize: '11px', color: '#991B1B', fontWeight: '700' }}>
+                                                            Documento PDF
+                                                        </span>
+                                                    </div>
+                                                ) : (
+                                                    <div style={{
+                                                        width: '100%',
+                                                        height: '140px',
+                                                        backgroundColor: '#F8FAFC',
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        gap: '6px',
+                                                        borderBottom: '1px solid #E2E8F0',
+                                                    }}>
+                                                        <svg width="42" height="42" viewBox="0 0 24 24" fill="#94A3B8">
+                                                            <path d="M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z"/>
+                                                        </svg>
+                                                        <span style={{ fontSize: '11px', color: '#64748B', fontWeight: '700', textTransform: 'uppercase' }}>
+                                                            {fileItem.extension || 'ARCHIVO'}
+                                                        </span>
+                                                    </div>
+                                                )}
+
+                                                {/* Contenido / Metadatos */}
+                                                <div style={{
+                                                    padding: '10px 12px',
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    justifyContent: 'space-between',
+                                                    flex: 1,
+                                                }}>
+                                                    <div style={{ minWidth: 0, marginBottom: '8px' }}>
+                                                        <div
+                                                            style={{
+                                                                fontSize: '12px',
+                                                                fontWeight: '700',
+                                                                color: '#1E293B',
+                                                                whiteSpace: 'nowrap',
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                                lineHeight: '1.3',
+                                                            }}
+                                                            title={primaryLabel}
+                                                        >
+                                                            {primaryLabel}
+                                                        </div>
+                                                        <div
+                                                            style={{
+                                                                fontSize: '11px',
+                                                                color: '#64748B',
+                                                                whiteSpace: 'nowrap',
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                                marginTop: '2px',
+                                                            }}
+                                                            title={fileItem.fileName}
+                                                        >
+                                                            {fileItem.fileName}
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Barra inferior de la tarjeta con acciones */}
+                                                    <div
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            paddingTop: '6px',
+                                                            borderTop: '1px solid #F1F5F9',
+                                                        }}
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
+                                                        <span style={{ fontSize: '10px', color: '#94A3B8', fontWeight: '600' }}>
+                                                            #{fileItem.record.id_registro}
+                                                        </span>
+
+                                                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                                            {fileItem.fileUrl && (
+                                                                <button
+                                                                    title="Descargar archivo"
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        handleDownloadSingleFile(fileItem.fileUrl, fileItem.fileName);
+                                                                    }}
+                                                                    style={{
+                                                                        background: 'none',
+                                                                        border: 'none',
+                                                                        padding: '4px 6px',
+                                                                        cursor: 'pointer',
+                                                                        color: '#64748B',
+                                                                        borderRadius: '4px',
+                                                                        display: 'flex',
+                                                                        alignItems: 'center',
+                                                                        justifyContent: 'center',
+                                                                    }}
+                                                                >
+                                                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                                                        <polyline points="7 10 12 15 17 10"/>
+                                                                        <line x1="12" y1="15" x2="12" y2="3"/>
+                                                                    </svg>
+                                                                </button>
+                                                            )}
+
+                                                            <div style={{ position: 'relative' }}>
+                                                                <button
+                                                                    title="Opciones"
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        setActiveMenuId(activeMenuId === fileItem.id ? null : fileItem.id);
+                                                                    }}
+                                                                    style={{
+                                                                        background: 'none',
+                                                                        border: 'none',
+                                                                        padding: '4px 6px',
+                                                                        cursor: 'pointer',
+                                                                        color: '#64748B',
+                                                                        borderRadius: '4px',
+                                                                        display: 'flex',
+                                                                        alignItems: 'center',
+                                                                        justifyContent: 'center',
+                                                                    }}
+                                                                >
+                                                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                                                                        <path d="M12 8C13.1 8 14 7.1 14 6C14 4.9 13.1 4 12 4C10.9 4 10 4.9 10 6C10 7.1 10.9 8 12 8ZM12 10C10.9 10 10 10.9 10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10ZM12 16C10.9 16 10 16.9 10 18C10 19.1 10.9 20 12 20C13.1 20 14 19.1 14 18C14 16.9 13.1 16 12 16Z"/>
+                                                                    </svg>
+                                                                </button>
+
+                                                                {activeMenuId === fileItem.id && (
+                                                                    <>
+                                                                        <div
+                                                                            onClick={(e) => { e.stopPropagation(); setActiveMenuId(null); }}
+                                                                            style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 10 }}
+                                                                        />
+                                                                        <div
+                                                                            style={{
+                                                                                position: 'absolute',
+                                                                                right: 0,
+                                                                                bottom: '100%',
+                                                                                marginBottom: '4px',
+                                                                                backgroundColor: '#FFFFFF',
+                                                                                border: '1px solid #E2E8F0',
+                                                                                borderRadius: '8px',
+                                                                                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)',
+                                                                                zIndex: 20,
+                                                                                minWidth: '170px',
+                                                                                overflow: 'hidden',
+                                                                            }}
+                                                                        >
+                                                                            <button
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    handleDownloadSingleFile(fileItem.fileUrl, fileItem.fileName);
+                                                                                    setActiveMenuId(null);
+                                                                                }}
+                                                                                style={{
+                                                                                    width: '100%',
+                                                                                    padding: '10px 14px',
+                                                                                    textAlign: 'left',
+                                                                                    background: 'none',
+                                                                                    border: 'none',
+                                                                                    borderBottom: '1px solid #F1F5F9',
+                                                                                    cursor: 'pointer',
+                                                                                    fontSize: '13px',
+                                                                                    color: '#334155',
+                                                                                }}
+                                                                            >
+                                                                                Descargar archivo
+                                                                            </button>
+                                                                            {fileItem.fileUrl && (
+                                                                                <button
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        window.open(fileItem.fileUrl, '_blank');
+                                                                                        setActiveMenuId(null);
+                                                                                    }}
+                                                                                    style={{
+                                                                                        width: '100%',
+                                                                                        padding: '10px 14px',
+                                                                                        textAlign: 'left',
+                                                                                        background: 'none',
+                                                                                        border: 'none',
+                                                                                        borderBottom: '1px solid #F1F5F9',
+                                                                                        cursor: 'pointer',
+                                                                                        fontSize: '13px',
+                                                                                        color: '#334155',
+                                                                                    }}
+                                                                                >
+                                                                                    Abrir archivo
+                                                                                </button>
+                                                                            )}
+                                                                            {(fileItem.record.imagenes && fileItem.record.imagenes.length > 1) && (
+                                                                                <button
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        handleDownloadRecord(fileItem.record);
+                                                                                        setActiveMenuId(null);
+                                                                                    }}
+                                                                                    style={{
+                                                                                        width: '100%',
+                                                                                        padding: '10px 14px',
+                                                                                        textAlign: 'left',
+                                                                                        background: 'none',
+                                                                                        border: 'none',
+                                                                                        borderBottom: '1px solid #F1F5F9',
+                                                                                        cursor: 'pointer',
+                                                                                        fontSize: '13px',
+                                                                                        color: '#334155',
+                                                                                    }}
+                                                                                >
+                                                                                    Descargar registro (ZIP)
+                                                                                </button>
+                                                                            )}
+                                                                            <button
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    const fileIdx = fileItem.record.imagenes?.findIndex(img => img.url === fileItem.fileUrl) ?? -1;
+                                                                                    setSelectedDetailFileIndex(fileIdx >= 0 ? fileIdx : (fileItem.orden > 0 ? fileItem.orden - 1 : 0));
+                                                                                    onSelectRecord(fileItem.record.id_registro);
+                                                                                    setActiveMenuId(null);
+                                                                                }}
+                                                                                style={{
+                                                                                    width: '100%',
+                                                                                    padding: '10px 14px',
+                                                                                    textAlign: 'left',
+                                                                                    background: 'none',
+                                                                                    border: 'none',
+                                                                                    cursor: 'pointer',
+                                                                                    fontSize: '13px',
+                                                                                    color: '#334155',
+                                                                                }}
+                                                                            >
+                                                                                Ver detalles
+                                                                            </button>
+                                                                        </div>
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
                             ) : (
                                 <>
                                   {paginatedFiles.map(fileItem => {
