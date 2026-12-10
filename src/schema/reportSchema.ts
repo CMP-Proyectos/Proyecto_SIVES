@@ -48,8 +48,6 @@ export const SaveReportResponseSchema = z.object({
   publicUrl: z.string().url().optional(),
   message: z.string(),
   isOffline: z.boolean(),
-  exceeded: z.boolean().optional(),
-  accumulated: z.number().optional(),
 });
 
 export type SaveReportInput = z.infer<typeof SaveReportSchema>;

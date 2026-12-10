@@ -595,7 +595,7 @@ export function useReportFlow() {
         return;
       }
 
-      const saveResult = await saveReportOnline({
+      await saveReportOnline({
         bucket: MASTER_BUCKET,
         detailId: selectedDetail.ID_DetallesActividad,
         lat: resolvedGps?.latitude || selectedDetail.Latitud,
@@ -608,12 +608,7 @@ export function useReportFlow() {
       });
 
       await records.loadUserRecords();
-      
-      if (saveResult.exceeded) {
-        showToast(`Guardado: Se ha superado el metrado (Total: ${saveResult.accumulated})`, "info");
-      } else {
-        showToast("Reporte guardado exitosamente", "success");
-      }
+      showToast("Reporte guardado exitosamente", "success");
       if (regresar === true){
         handleGoHome();
       }

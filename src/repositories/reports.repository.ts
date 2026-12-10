@@ -29,8 +29,6 @@ export type SaveReportOnlineParams = {
 
 export type SaveReportOnlineResult = {
   checkedActivityId: number;
-  exceeded: boolean;
-  accumulated: number;
   recordId: number | null;
 };
 
@@ -142,8 +140,6 @@ export const saveReportOnline = async (
 
     return {
       checkedActivityId: checkedActivity.ID_Verificada,
-      exceeded: checkedActivity.excedido,
-      accumulated: checkedActivity.acumulado,
       recordId,
     };
   } catch (error) {

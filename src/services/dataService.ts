@@ -452,13 +452,8 @@ export const createCheckedActivity = async (payload: {
     .single();
 
   if (insertError) throw insertError;
-  const { data: validacion } = await supabase.rpc("check_metrado_status", { p_detalle_id: payload.ID_DetallesActividad });
 
-  return {
-    ...checked,
-    excedido: validacion?.excedido || false,
-    acumulado: validacion?.total || 0,
-  };
+  return checked;
 };
 
 export const createRegistro = async (payload: CreateRegistroPayload) => {

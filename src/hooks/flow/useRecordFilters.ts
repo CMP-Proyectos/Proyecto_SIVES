@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ProjectRecord } from "../../services/dataService";
 import type { UserRecord } from "../../types/records.types";
-import { normalizeText } from "../../utils/text";
+import { isRegistroUsuarios } from "../../utils/activity";
+import { normalizeText, sortByLabel } from "../../utils/text";
 
 type NamedItem = { id: number | null; name: string };
 
@@ -120,7 +121,8 @@ export function useRecordFilters(
         if (rec.nombre_detalle) uniqueStructures.add(rec.nombre_detalle);
       }
       if (pProj(rec) && pItem(rec) && pFront(rec) && pLoc(rec) && pSubst(rec) && pStruct(rec) && pAct(rec)) {
-        if (rec.nombre_grupo) uniqueGroups.add(rec.nombre_grupo);
+        const cleanGroup = rec.nombre_grupo?.trim();
+        if (cleanGroup) uniqueGroups.add(cleanGroup);
       }
       if (pProj(rec) && pItem(rec) && pFront(rec) && pLoc(rec) && pSubst(rec) && pStruct(rec) && pGroup(rec)) {
         if (rec.nombre_actividad) uniqueActivities.set(rec.id_actividad || rec.nombre_actividad, { id: rec.id_actividad ?? null, name: rec.nombre_actividad });
@@ -133,14 +135,14 @@ export function useRecordFilters(
         : Array.from(uniqueProjects.entries()).map(([id, name]) => ({ id, name }));
 
     return {
-      projects: projectList.sort((a, b) => a.name.localeCompare(b.name)),
-      items: Array.from(uniqueItems).sort(),
-      fronts: Array.from(uniqueFronts.values()).sort((a, b) => a.name.localeCompare(b.name)),
-      localities: Array.from(uniqueLocalities.values()).sort((a, b) => a.name.localeCompare(b.name)),
-      substations: Array.from(uniqueSubstations).sort(),
-      structures: Array.from(uniqueStructures).sort(),
-      groups: Array.from(uniqueGroups).sort(),
-      activities: Array.from(uniqueActivities.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      projects: projectList.sort((a, b) => sortByLabel(a.name, b.name)),
+      items: Array.from(uniqueItems).sort(sortByLabel),
+      fronts: Array.from(uniqueFronts.values()).sort((a, b) => sortByLabel(a.name, b.name)),
+      localities: Array.from(uniqueLocalities.values()).sort((a, b) => sortByLabel(a.name, b.name)),
+      substations: Array.from(uniqueSubstations).sort(sortByLabel),
+      structures: Array.from(uniqueStructures).sort(sortByLabel),
+      groups: Array.from(uniqueGroups).sort(sortByLabel),
+      activities: Array.from(uniqueActivities.values()).sort((a, b) => sortByLabel(a.name, b.name)),
     };
   }, [
     records,
@@ -156,6 +158,7 @@ export function useRecordFilters(
   ]);
 
   const filteredRecords = useMemo(() => {
+    const normalizedDni = normalizeText(dniFilter);
     return records.filter((rec) => {
       if (selectedProjectId && rec.id_proyecto !== selectedProjectId) return false;
       if (selectedItem && normalizeText(rec.nombre_item) !== normalizeText(selectedItem)) return false;
@@ -165,7 +168,15 @@ export function useRecordFilters(
       if (selectedStructure && normalizeText(rec.nombre_detalle) !== normalizeText(selectedStructure)) return false;
       if (selectedGroup && normalizeText(rec.nombre_grupo) !== normalizeText(selectedGroup)) return false;
       if (selectedActivityId && rec.id_actividad !== selectedActivityId) return false;
-      if (dniFilter && !normalizeText(rec.DNI).includes(normalizeText(dniFilter))) return false;
+      if (normalizedDni) {
+        const isRegistro = isRegistroUsuarios({
+          Nombre_Actividad: rec.nombre_actividad,
+          Grupo: rec.nombre_grupo,
+        });
+        if (!isRegistro || !normalizeText(rec.DNI).includes(normalizedDni)) {
+          return false;
+        }
+      }
       return true;
     });
   }, [

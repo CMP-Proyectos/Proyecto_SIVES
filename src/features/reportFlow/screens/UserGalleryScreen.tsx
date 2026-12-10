@@ -8,7 +8,10 @@ import { resolveFileName } from '../../../services/dataService';
 import JSZip from 'jszip';
 
 import type { UseGalleryFlowResult } from '../../../hooks/flow/useGalleryFlow';
+import { useRecordsAnalytics } from '../../../hooks/flow/useRecordsAnalytics';
 import { FilterSelect } from '../components/FilterSelect';
+import { RecordsKpiCards } from '../components/RecordsKpiCards';
+import { GroupProgressChart } from '../components/GroupProgressChart';
 import { triggerBrowserDownload, downloadRemoteFile } from '../../../utils/download';
 
 interface Props {
@@ -48,6 +51,13 @@ export const UserGalleryScreen = ({
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [isDownloadingFolder, setIsDownloadingFolder] = useState(false);
     const [selectedDetailFileIndex, setSelectedDetailFileIndex] = useState(0);
+    const [isChartExpandedMobile, setIsChartExpandedMobile] = useState(true);
+    const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+            return window.matchMedia('(min-width: 1024px)').matches;
+        }
+        return true;
+    });
     const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
         if (typeof window !== 'undefined' && window.localStorage) {
             const saved = window.localStorage.getItem('gallery_view_mode');
@@ -55,6 +65,24 @@ export const UserGalleryScreen = ({
         }
         return 'list';
     });
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mediaQuery = window.matchMedia('(min-width: 1024px)');
+        setIsDesktop(mediaQuery.matches);
+
+        const handleChange = (event: MediaQueryListEvent) => {
+            setIsDesktop(event.matches);
+        };
+
+        if (typeof mediaQuery.addEventListener === 'function') {
+            mediaQuery.addEventListener('change', handleChange);
+            return () => mediaQuery.removeEventListener('change', handleChange);
+        }
+
+        mediaQuery.addListener(handleChange);
+        return () => mediaQuery.removeListener(handleChange);
+    }, []);
 
     const handleViewModeChange = (mode: 'list' | 'grid') => {
         setViewMode(mode);
@@ -64,52 +92,30 @@ export const UserGalleryScreen = ({
     };
 
   useEffect(() => {
-    setSelectedDetailFileIndex(0);
+    if (selectedRecordId === null) {
+      setSelectedDetailFileIndex(0);
+    }
   }, [selectedRecordId]);
 
-  const filteredRecords = useMemo(() => {
-    if (!records) return [];
-    const normalize = (text: string | null | undefined) => (text || "").trim().toLowerCase();
+  const { summary, isLoadingCatalog } = useRecordsAnalytics(
+    records,
+    {
+      selectedProjectId: gallery.selectedProjectId,
+      selectedItem: gallery.selectedItem,
+      selectedSpecialty: gallery.selectedStructure,
+      selectedFrontId: gallery.selectedFrontId,
+      selectedLocalityId: gallery.selectedLocalityId,
+      selectedGroup: gallery.selectedGroup,
+      selectedActivityId: gallery.selectedActivityId,
+    },
+    {
+      mode: 'activities',
+      approvalFilter: 'all',
+    }
+  );
 
-    return records.filter(rec => {
-        const proyectoStr = rec.nombre_proyecto || (rec.bucket ? rec.bucket.replace(/_/g, ' ').toUpperCase() : null);
-        if (gallery.selectedProjectName && normalize(proyectoStr) !== normalize(gallery.selectedProjectName)) return false;
-        
-        if (gallery.selectedItem && normalize(rec.nombre_item) !== normalize(gallery.selectedItem)) return false;
-
-        if (gallery.selectedStructure && normalize(rec.nombre_detalle) !== normalize(gallery.selectedStructure)) return false;
-        
-        if (gallery.selectedFrontName && normalize(rec.nombre_frente) !== normalize(gallery.selectedFrontName)) return false;
-        
-        if (gallery.selectedLocalityName && normalize(rec.nombre_localidad) !== normalize(gallery.selectedLocalityName)) return false;
-
-        if (gallery.selectedGroup && normalize(rec.nombre_grupo) !== normalize(gallery.selectedGroup)) return false;
-
-        if (gallery.selectedActivityName && normalize(rec.nombre_actividad) !== normalize(gallery.selectedActivityName)) return false;
-        
-        if (gallery.dniFilter) {
-          const isRegistro = isRegistroUsuarios({
-            Nombre_Actividad: rec.nombre_actividad,
-            Grupo: rec.nombre_grupo,
-          });
-          if (!isRegistro || !normalize(rec.DNI).includes(normalize(gallery.dniFilter))) {
-            return false;
-          }
-        }
-
-        return true;
-    });
-    }, [
-        records, 
-        gallery.selectedProjectName,
-        gallery.selectedItem,
-        gallery.selectedStructure, 
-        gallery.selectedFrontName,
-        gallery.selectedLocalityName,
-        gallery.selectedGroup,
-        gallery.selectedActivityName,
-        gallery.dniFilter
-    ]);
+  // Filtrado unificado: consumimos directamente gallery.filteredRecords (useRecordFilters)
+  const filteredRecords = gallery.filteredRecords;
 
     const filteredFiles = useMemo(() => {
       type FileItemType = {
@@ -230,7 +236,7 @@ export const UserGalleryScreen = ({
     try {
       await actualizarEstado(idRegistro, tipo, valorActual);
       alert(`Estado de ${tipo} actualizado correctamente`); 
-    } catch (error) {
+    } catch {
       alert("Hubo un error al actualizar el estado");
     }
   };
@@ -538,10 +544,29 @@ export const UserGalleryScreen = ({
     );
   };
 
+  const scopeLabelParts = [
+    gallery.selectedProjectName,
+    gallery.selectedItem,
+    gallery.selectedStructure,
+    gallery.selectedFrontName,
+    gallery.selectedLocalityName,
+    gallery.selectedGroup,
+    gallery.selectedActivityName,
+  ].filter(Boolean) as string[];
+  const scopeLabel = scopeLabelParts.length > 0 ? scopeLabelParts.join(' / ') : 'Todos los proyectos';
+
+  // Si el usuario selecciona un grupo (desde el gráfico o filtro), frente, localidad, actividad o DNI,
+  // saltamos directamente a mostrar los archivos filtrados en el explorador derecho.
+  const hasDirectFileFilter = Boolean(
+    gallery.dniFilter?.trim() ||
+    gallery.selectedActivityId ||
+    gallery.selectedGroup ||
+    gallery.selectedFrontId ||
+    gallery.selectedLocalityId
+  );
+
   const getFolderLevel = () => {
-    if (gallery.dniFilter?.trim()) return null;
-    if (gallery.selectedActivityId) return null;
-    if (gallery.selectedGroup) return { level: 'Actividad', items: activityOptions, onSelect: (val: string) => gallery.setSelectedActivityId(Number(val)) };
+    if (hasDirectFileFilter) return null;
     if (gallery.selectedStructure) return { level: 'Grupo', items: groupOptions, onSelect: (val: string) => gallery.setSelectedGroup(val) };
     if (gallery.selectedItem) return { level: 'Especialidad', items: structureOptions, onSelect: (val: string) => gallery.setSelectedStructure(val) };
     if (gallery.selectedProjectId) return { level: 'Sección', items: itemOptions, onSelect: (val: string) => gallery.setSelectedItem(val) };
@@ -550,15 +575,23 @@ export const UserGalleryScreen = ({
 
   const currentFolderLevel = getFolderLevel();
 
+  // Ruta física contigua en Storage: Proyecto[/Sección[/Especialidad[/Grupo[/Actividad]]]]
   const getCurrentFolderPath = () => {
-    const parts = [];
-    if (gallery.selectedProjectId) parts.push(sanitizeName(gallery.selectedProjectName || "General"));
-    if (gallery.selectedItem) parts.push(sanitizeName(gallery.selectedItem));
-    if (gallery.selectedStructure) parts.push(sanitizeName(gallery.selectedStructure));
-    if (gallery.selectedGroup) parts.push(sanitizeName(gallery.selectedGroup));
-    if (gallery.selectedActivityId) parts.push(sanitizeName(gallery.selectedActivityName || "Sin_Actividad"));
+    if (!gallery.selectedProjectId) return "";
+    const parts = [sanitizeName(gallery.selectedProjectName || "General")];
+    if (!gallery.selectedItem) return parts.join("/");
+    parts.push(sanitizeName(gallery.selectedItem));
+    if (!gallery.selectedStructure) return parts.join("/");
+    parts.push(sanitizeName(gallery.selectedStructure));
+    if (!gallery.selectedGroup) return parts.join("/");
+    parts.push(sanitizeName(gallery.selectedGroup));
+    if (gallery.selectedActivityId) {
+      parts.push(sanitizeName(gallery.selectedActivityName || "Sin_Actividad"));
+    }
     return parts.join("/");
   };
+
+  const currentFolderPath = getCurrentFolderPath();
 
   const handleDownloadFolder = async () => {
     const folderPath = getCurrentFolderPath();
@@ -675,12 +708,69 @@ export const UserGalleryScreen = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {selectedRecordId && renderDetail()}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: '24px' }}>
-        <div style={{ ...styles.card, maxHeight: 'none', minHeight: 'min-content', overflow: 'visible', padding: '16px' }}>
+        <div
+          style={
+            isDesktop
+              ? {
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(340px, 1.05fr) minmax(420px, 1fr)',
+                  gap: '20px',
+                  alignItems: 'start',
+                }
+              : {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '16px',
+                }
+          }
+        >
+          {/* Columna izquierda (Escritorio) / Superior (Móvil): KPIs + Gráfico de Avance por Grupo */}
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            <RecordsKpiCards
+              summary={summary}
+              scopeLabel={scopeLabel}
+              isLoading={isLoadingCatalog}
+            />
+
+            {!isDesktop && (
+              <button
+                type="button"
+                onClick={() => setIsChartExpandedMobile((prev) => !prev)}
+                style={{
+                  ...styles.btnSecondary,
+                  margin: '0 0 12px 0',
+                  height: '38px',
+                  fontSize: '12px',
+                }}
+              >
+                {isChartExpandedMobile
+                  ? 'Ocultar gráfico por grupo'
+                  : 'Mostrar gráfico por grupo'}
+              </button>
+            )}
+
+            {(isDesktop || isChartExpandedMobile) && (
+              <GroupProgressChart
+                groups={summary.groups}
+                overallPercentage={summary.overallPercentage}
+                totalScheduled={summary.totalScheduled}
+                completedCount={summary.completedCount}
+                selectedGroup={gallery.selectedGroup}
+                onSelectGroup={gallery.setSelectedGroup}
+                isLoading={isLoadingCatalog}
+                mode={summary.mode}
+              />
+            )}
+          </div>
+
+          {/* Columna derecha (Escritorio) / Inferior (Móvil): Explorador de Registros tipo Drive */}
+          <div style={{ ...styles.card, maxHeight: 'none', minHeight: 'min-content', overflow: 'visible', padding: '16px', marginBottom: 0, minWidth: 0 }}>
             
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-                <h2 style={styles.heading}>Explorador de Registros</h2>
-                <span style={{ fontSize: '14px', color: '#64748B', fontWeight: '500' }}>Registros descargados: {records?.length || 0}</span>
+                <h2 style={{ ...styles.heading, margin: 0, borderBottom: 'none', paddingBottom: 0 }}>Explorador de Registros</h2>
+                <span style={{ fontSize: '13px', color: '#64748B', fontWeight: '600' }}>Registros descargados: {records?.length || 0}</span>
             </div>
 
             <div style={{
@@ -751,6 +841,41 @@ export const UserGalleryScreen = ({
                 </div>
             </div>
 
+            {gallery.selectedGroup && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  padding: '8px 12px',
+                  marginBottom: '12px',
+                  backgroundColor: '#EFF6FF',
+                  border: '1px solid #BFDBFE',
+                  borderRadius: '8px',
+                }}
+              >
+                <span style={{ fontSize: '12px', fontWeight: '700', color: '#004080' }}>
+                  Grupo: {gallery.selectedGroup}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => gallery.setSelectedGroup(null)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#004080',
+                    fontSize: '12px',
+                    fontWeight: '700',
+                    cursor: 'pointer',
+                    padding: '2px 6px',
+                  }}
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
+
             {breadcrumbParts.length > 0 && (
                 <>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #E2E8F0', marginBottom: '8px' }}>
@@ -763,40 +888,40 @@ export const UserGalleryScreen = ({
                       </React.Fragment>
                     ))}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 16px', marginBottom: '16px' }}>
-                    <button 
-                        onClick={handleDownloadFolder}
-                        disabled={isDownloadingFolder}
-                        style={{ 
-                            ...styles.btnPrimary, 
-                            margin: 0, 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            gap: '8px', 
-                            fontSize: '13px', 
-                            padding: '8px 16px',
-                            backgroundColor: isDownloadingFolder ? '#94A3B8' : styles.btnPrimary.backgroundColor,
-                            border: 'none',
-                            color: '#FFFFFF'
-                        }}
-                    >
-                        {isDownloadingFolder ? (
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ animation: 'spin 1s linear infinite' }}>
-                                <path d="M12 2V6C12 6.55228 12.4477 7 13 7H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                                <path d="M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                            </svg>
-                        ) : (
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                <path d="M19 9H15V3H9V9H5L12 16L19 9ZM5 18V20H19V18H5Z" fill="currentColor"/>
-                            </svg>
-                        )}
-                        {isDownloadingFolder ? 'Descargando...' : 'Descargar carpeta'}
-                    </button>
-                  </div>
+                  {currentFolderPath && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 16px', marginBottom: '16px' }}>
+                      <button 
+                          onClick={handleDownloadFolder}
+                          disabled={isDownloadingFolder}
+                          style={{ 
+                              ...styles.btnPrimary, 
+                              margin: 0, 
+                              display: 'flex', 
+                              alignItems: 'center', 
+                              gap: '8px', 
+                              fontSize: '13px', 
+                              padding: '8px 16px',
+                              backgroundColor: isDownloadingFolder ? '#94A3B8' : styles.btnPrimary.backgroundColor,
+                              border: 'none',
+                              color: '#FFFFFF'
+                          }}
+                      >
+                          {isDownloadingFolder ? (
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ animation: 'spin 1s linear infinite' }}>
+                                  <path d="M12 2V6C12 6.55228 12.4477 7 13 7H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                                  <path d="M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                              </svg>
+                          ) : (
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                  <path d="M19 9H15V3H9V9H5L12 16L19 9ZM5 18V20H19V18H5Z" fill="currentColor"/>
+                              </svg>
+                          )}
+                          {isDownloadingFolder ? 'Descargando...' : 'Descargar carpeta'}
+                      </button>
+                    </div>
+                  )}
                 </>
             )}
-
-            {selectedRecordId && renderDetail()}
 
             <div style={{ display: 'flex', flexDirection: 'column' }}>
                 {isLoading ? (
@@ -1406,6 +1531,7 @@ export const UserGalleryScreen = ({
                     </>
                 )}
             </div>
+          </div>
         </div>
       </div>
     </div>

@@ -106,7 +106,13 @@ export default function ReportFlowPage() {
         }}
       />
 
-      <div style={styles.container}>
+      <div
+        style={
+          flow.step === "user_records"
+            ? { ...styles.container, maxWidth: "1360px" }
+            : styles.container
+        }
+      >
         {flow.step === "auth" && (
           <AuthScreen
             authEmail={flow.authEmail}
